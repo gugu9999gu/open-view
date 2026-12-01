@@ -2,6 +2,33 @@
 
 웹 프로젝트의 **UI 요소 → React 상태/핸들러 → API → DB 트랜잭션·환경변수** 흐름을 실시간 프록시·코드 원문·블루프린트 노드맵으로 확인하는 로컬 퍼스트 개발 도구입니다.
 
+## 플러그인으로 설치 (Claude Code · Codex)
+
+Node.js 22 이상이 필요합니다. 처음 실행할 때 의존성 하나(`typescript`)를 `npm ci --omit=dev`로 설치합니다.
+
+**Claude Code**
+
+```
+/plugin install open-view --marketplace gugu9999gu/open-view
+```
+
+예전 버전에서는 `/plugin marketplace add gugu9999gu/open-view` 다음 `/plugin install open-view@open-view`를 실행합니다. 설치 후 프로젝트 폴더에서 `/open-view`를 입력하면 Studio가 열립니다(`/open-view --stop`으로 종료, `--target http://127.0.0.1:3000`으로 개발서버 지정). 웹 프로젝트에서는 입력창 위에 `Open View` 띠가 나타나 `Start Studio` · `Open Studio` · `Stop`을 바로 누를 수 있습니다.
+
+**Codex**
+
+```
+codex plugin marketplace add gugu9999gu/open-view
+```
+
+`/plugins`에서 Open View를 설치한 뒤 "Open View Studio를 이 프로젝트로 실행해줘"처럼 요청하면 `open-view` 스킬이 Studio를 띄웁니다.
+
+**직접 실행**
+
+```bash
+node scripts/launch.mjs            # 현재 폴더 프로젝트로 Studio 실행(개발서버 포트 자동 감지), 이미 떠 있으면 재사용
+node scripts/launch.mjs --stop     # 종료
+```
+
 ## 실행
 
 Node.js 22 이상이 필요합니다.
