@@ -203,7 +203,7 @@ export async function POST() {
       });
       sockReq.on('error', () => resolve(true));
       sockReq.on('close', () => resolve(true));
-      sockReq.on('response', (r) => resolve(r.statusCode >= 400));
+      sockReq.on('response', () => resolve(false));
       sockReq.end();
     });
     assert.equal(wsRejected, true);
@@ -233,6 +233,9 @@ export async function POST() {
     assert(!tracesText.includes('client-secret-pw'));
     const traces = JSON.parse(tracesText);
     assert(traces.raceAlerts.length >= 1);
+    assert.equal(traces.raceAlerts[0].lockStatus, 'static-lock-hint');
+    assert.equal(traces.raceAlerts[0].hasStaticLock, true);
+    assert.equal(traces.raceAlerts[0].reqIds.length, 2);
     assert(traces.transactions.some((t) => t.txId === 'tx-e2e-1' && t.hasLock === true && t.status === 'committed'));
     assert(traces.requests.some((r) => r.method === 'POST' && r.path === '/api/apply' && r.resBody?.includes('"ok"')));
 
