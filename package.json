@@ -1,16 +1,27 @@
 {
   "name": "open-view",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Local-first visual project explorer — design prototype and bounded static scanner.",
+  "description": "Local inspector for web dev servers: hover-to-source, per-element execution paths, database transaction tracing, unused code.",
   "type": "module",
-  "engines": {"node": ">=22"},
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
     "harness:status": "leerness status .",
     "harness:verify": "leerness verify ."
   },
-  "dependencies": {"typescript": "5.8.3"},
-  "devDependencies": {"leerness": "1.36.305"}
+  "dependencies": {
+    "typescript": "5.8.3"
+  },
+  "devDependencies": {
+    "leerness": "^2.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gugu9999gu/open-view.git"
+  }
 }

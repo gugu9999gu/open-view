@@ -1,0 +1,12 @@
+{
+  "name": "open-view",
+  "interface": { "displayName": "Open View" },
+  "plugins": [
+    {
+      "name": "open-view",
+      "source": { "source": "url", "url": "https://github.com/gugu9999gu/open-view.git", "ref": "main" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
+    }
+  ]
+}

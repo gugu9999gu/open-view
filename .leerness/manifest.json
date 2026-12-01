@@ -1,8 +1,8 @@
 {
   "project": "open-view",
-  "leernessVersion": "1.36.305",
+  "leernessVersion": "2.0.0",
   "language": "ko",
   "mode": "standard",
   "installedAt": "2026-10-29T01:54:58.863Z",
-  "minimal": true
+  "minimal": false
 }

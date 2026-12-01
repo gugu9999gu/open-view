@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "open-view",
+  "description": "Live inspector for local web dev servers: source lines, execution paths and database transactions.",
+  "owner": { "name": "gugu9999gu", "url": "https://github.com/gugu9999gu" },
+  "plugins": [
+    {
+      "name": "open-view",
+      "description": "Launch Open View Studio for the current project from Claude Code.",
+      "source": "./",
+      "category": "development"
+    }
+  ]
+}

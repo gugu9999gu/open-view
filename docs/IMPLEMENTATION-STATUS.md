@@ -1,36 +1,38 @@
-# 구현 상태 — 0.1
+# 구현 상태 — 0.3 (Next Stage + Unslop Graphite Studio + Zero-Mod Preload DB)
 
 ## 구현된 것
 
-- 독립 HTML UI, SVG 노드 맵, 예시 iframe의 입력/저장, 노드 헤더 drag와 배경 pan, zoom/fit.
-- 고객/주문/상품 동적 패턴/설정의 예시 페이지 전환.
-- 외부 경로 / fixture fallback / API error 합성 시나리오. 실제 네트워크 요청을 발생시키지 않음.
-- Inspector, 소스 위치 예시, 마스킹 예시, 출처 표, 합성 타임라인, 검색, JSON export.
-- 프로젝트 루트를 지정하는 로컬 Node HTTP 서버. Loopback + capability 인증 + HttpOnly/SameSite 쿠키 + Host/Origin 검사.
-- TypeScript AST 기반의 실제 소스 선언/상대 import 함수 호출/JSX 핸들러 연결, 일부 Next-style 파일 라우트 인식.
-- mock/fixture 경로와 mock library import 후보 탐지. 확정 판정 아님.
-- 실제 분석 모드와 DEMO 데이터 분리. export 시 루트 절대 경로 치환.
-- leerness 고정 개발 의존성과 CLI로 생성한 minimal 한국어 하네스.
+- **TS/JS/JSX AST 정적 및 증분 스캔 (`lib/scanner.mjs`)**:
+  - 상대 import 및 `tsconfig.json` / `jsconfig.json` `compilerOptions.paths`(`@/*`) 해석.
+  - App Router(`app/**/page.tsx`, `app/api/**/route.ts`) 및 Pages Router(`pages/**`, `pages/api/**`) 라우트·HTTP 메서드 추출.
+  - `useState` / `useReducer` 상태 노드(`state`), `fetch(...)` → API 엣지(`fetches-api`), Drizzle/PostgreSQL/Supabase/Redis/Prisma 등 SDK 리소스 및 DB 작업 노드(`db-op`: `transaction`, `.for('update')` 행 잠금 힌트), JSX UI 요소(`uiElements`), `process.env` / `import.meta.env` 참조 위치(`envRefs`) 추출.
+  - `scanSingleFileUpdate` 및 `POST /api/graph/refresh-file`로 단일 변경 파일 증분 재스캔 지원.
+  - `.env*` 및 심볼릭 링크·숨김 파일은 정적 스캐너가 절대 열람하지 않음 (`symlink-skipped` 기록).
+- **정확한 소스 태깅 로더 (`lib/source-loader.mjs`, `lib/vite-plugin.mjs`)**:
+  - Webpack/Next.js 및 Vite 개발 빌드용 무의존 AST `data-ov-src="file:line"` 주입기 (Fragment 제외).
+- **무의존 Source Map v3 VLQ 디코더 (`lib/sourcemap.mjs`, `POST /api/sourcemap/resolve`)**:
+  - Base64-VLQ 디코딩으로 번들 스택 트레이스를 원본 TSX/TS 파일·줄·열·심볼로 역매핑 (`127.0.0.1`/`localhost` 프록시 `.map` 전용).
+- **무수정 Node/PostgreSQL 자동 계측 프리로드 (`lib/preload.mjs`)**:
+  - `NODE_OPTIONS="--import .../lib/preload.mjs"`만으로 `http.Server` 요청별 `AsyncLocalStorage`(`x-open-view-trace`)를 전파하고 `postgres.js` (`Module._load` 및 Next.js webpack `vendor-chunks/postgres.js`)와 `pg` 쿼리의 `PendingQuery.values()`, `sql.begin()`(`BEGIN`/`FOR UPDATE`/`INSERT`/`UPDATE`/`COMMIT`/`ROLLBACK`), 커밋 후 외부 실행(`isOutsideTx`)을 `/api/ingest`로 자동 전송.
+- **안전 소스 리더 및 환경변수 마스킹 (`lib/source-reader.mjs`)**:
+  - `GET /api/source?file=...`: `..`·숨김 세그먼트(`.env`, `.git`)·심볼릭 링크·비허용 확장자 차단, 1-based 줄 번호 반환.
+  - `GET /api/env`: `.env*` 존재 여부 및 DB 연결 URL 자격증명/쿼리 제거 마스킹(`postgres://***@host:port/db`, `***.supabase.co`), 그 외 시크릿 원문 비노출.
+- **루프백 리버스 프록시 + 스트리밍 브릿지 + Replay 캐시 (`lib/proxy.mjs`, `server.mjs`)**:
+  - `127.0.0.1` / `localhost` / `::1` 전용 리버스 프록시 (SSRF 차단).
+  - 비압축 청크 HTML용 `createHtmlBridgeInjectorStream` `Transform` 스트림(경계 24바이트 꼬리 버퍼) 및 압축 응답(`gzip`/`br`/`deflate`) 브릿지 주입, `data-ov-src` 우선 추출, 50건 `replayCache`.
+  - `POST /api/replay`로 1–5회 단건·동시 재실행 지원 (`POST`/`PUT`/`PATCH`/`DELETE`는 `confirmed: true` 필수).
+- **프론트엔드 UI (`public/index.html`, Unslop Graphite Studio)**:
+  - 외부 CDN 없는 순수 CSS + 단일 `<script>` 블록, `heydamir/unslop` 기반 Graphite 무채색 램프(`#0f0f10` / `#141415` / `#19191b` / `#232325`), 단일 억제 강조색(`#38bdf8`), 단색 플랫 헤더 블루프린트 노드(`tabular-nums`), `DEMO` 시연 UI 완전 제거.
+  - 좌/우 분할(`#split-resizer`) 및 뷰어·작업공간·소스·블루프린트 높이/너비 자유 조절(`#workspace-height-resizer`, `#vp-stage-height-resizer`, `#source-height-resizer`, `#bp-height-resizer`, Fill 모드 포함 E/S/SE 뷰포트 핸들), 프리셋(`채우기`, `모바일 390`, `태블릿 820`, `노트북 1366`, `PC 1920`, `나란히 (모바일+PC)`).
+  - `#snap=` 북마크 URL 복사 + 마스킹 JSON 스냅샷 내보내기, `Replay` 컨트롤 바, `LIVE PROXY` / `STATIC AST` / `LIVE SERVER` 구분 유지.
 
 ## 아직 구현하지 않은 것
 
-임의 웹프로젝트 iframe 연결, 브라우저/서버 runtime SDK, 자동 함수 계측, source map 역매핑, OpenTelemetry 수집, 실제 DB/호스팅 커넥터, request/response body 캡처, 정확한 DOM 데이터 lineage, 파일 watcher/HMR, trace 지속 저장/조회, VS Code 이동, MCP, 운영 안전 격리, npm CLI 배포.
+Three.js/WebGL/게임엔진 3D 장면 추적, 순수 ESM `import` 그래프만 사용하는 별도 번들러용 `module.registerHooks` 계측, 다중 프로젝트 동시 워크스페이스, 운영 배포.
 
-## 정적 분석의 제한
+## 검증 범위
 
-루트 내 상대 import만 해석합니다. tsconfig path aliases, package export 조건, dynamic import/call, 전체 TS type/data-flow, framework-specific routing semantics를 완전 해석하지 않습니다. 함수가 연결되었다고 실제 실행되었다는 뜻은 아닙니다. SDK import가 DB 연결 성공을 뜻하지 않습니다.
-
-파일 1,500개, 파일당 512KB, 합계 24MB, 깊이 20을 상한으로 사용합니다. 상한에 도달하면 `coverage.truncated`가 표시됩니다. UI에는 최대 100개 노드를 그립니다. graph export는 서버가 반환한 전체 제한 내 분석 결과를 담습니다. 이 값들은 성능 benchmark가 아닙니다.
-
-로컬의 신뢰한 프로젝트를 대상으로 합니다. 같은 사용자 권한으로 파일을 경합 변경하는 악성 프로세스에 대한 완전한 격리가 아닙니다. 공개 서버로 배포하지 마세요.
-
-## 검증
-
-`npm test`: Node 테스트 6개.
-`python scripts/check-ui.py`: UI/HTTP 검사 15개. API 인증, Host/Origin 방어, 임의 파일 비노출, iframe 클릭 시연, fixture/오류 표시, 실제 AST 결과 렌더링, 모드 분리, 라우트 전환, 검색, zoom, export, JS 예외 검사.
-
-브라우저 navigation이 제한된 실행 환경이므로 UI는 `set_content`로 로드하고 실제 서버의 AST JSON을 테스트 transport로 전달했습니다. HTTP는 urllib로 별도 테스트했습니다. **전체 브라우저→서버 E2E가 아닙니다.** Linux에서만 실행했습니다. Windows/macOS와 사용자 실제 프로젝트는 미검증입니다.
-
-## 다음 작업의 경계
-
-첫 목표는 React/Vite + Node 예제 한 개에서 실제 클릭 → client handler → API → server function → 저장소 client 경계를 연결하는 것입니다. DB 내부 추적과 임의 JS 데이터 흐름 전체를 동시에 구현하지 않습니다. 사용자 검토 전에는 현재 UI 시안을 정식 제품으로 완료 처리하지 않습니다.
+- `npm test` (`test/scanner.test.mjs`, `test/server-proxy.test.mjs`, `test/next-stage.test.mjs`): 단위 + E2E 17건 전부 통과 (`txId` 없는 자동 커밋 조회 그룹을 `active` 대신 `autocommit`으로 표시하는 회귀 테스트 포함).
+- 실제 Next.js 서비스 앱(대상 앱 수정 없음)을 Open View로 띄운 브라우저 확인: 로그인·호버 소스 매칭·입력(`INPUT`/`CHANGE`) 상태 추적·Replay 실행과 실시간 DB 트랜잭션 스윔레인 포착을 확인했다.
+- 신뢰성 대조 테스트 (2026-12-01): 일회용 Postgres 18(모든 문장 로그) + Next.js 15·Drizzle·postgres.js 대상 앱을 Open View로 띄워, Postgres가 실제로 실행한 기록과 Open View 표시를 비교했다. SQL 문장·순서, 트랜잭션 결과(커밋·롤백), `FOR UPDATE` 잠금 대기, 동시 요청 20건의 요청별 귀속, 커밋 후 쿼리, 전체 문장 수(70=70)가 일치했다. 프록시 투명성(3MB 다운로드·2MB 업로드 바이트 동일, Set-Cookie, SSE 비버퍼링, 리다이렉트), 비밀값 비노출, 실제 마우스 호버·입력·체크박스 상태 기록도 정답과 일치했다. 이 과정에서 고친 결함은 리다이렉트 이탈(`localhost` 별칭), 토큰 불일치 시 DB 기록 무음 누락, 목록·표 요소 줄 번호 누락, 경로 이벤트 이름 표시(`<undefined>`)다. 대조 스크립트는 로컬 경로에 의존해 저장소에 넣지 않았다.
+- 주의: 대상 개발서버의 `.env.local`이 운영 DB를 가리킬 수 있다. Studio 조작은 대상 앱에 그대로 전달되므로, 쓰기가 일어나는 E2E는 운영과 분리된 로컬 스택(일회용 Postgres)에서만 진행한다.
