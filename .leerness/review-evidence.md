@@ -15,3 +15,9 @@ doNotStore:
 # Review Evidence
 
 Verification command/result history. Append-only.
+
+## 2026-12-01T04:12 leerness update
+Command: leerness update
+From: 1.36.305
+To: leerness@2.0.0
+Result: migrated

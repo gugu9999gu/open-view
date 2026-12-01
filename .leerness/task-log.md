@@ -15,3 +15,6 @@ doNotStore:
 
 ## 2026-10-29
 - Leerness v1.36.305 initialized.
+
+## 2026-12-01 update
+- Migrated to leerness@2.0.0.

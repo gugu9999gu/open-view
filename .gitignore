@@ -23,3 +23,9 @@ node_modules/
 *.log
 __pycache__/
 .DS_Store
+.leerness/**/*.lock/
+.leerness/**/*.tmp-*
+
+# Local design mockups can embed code from private target projects
+.leerness/previews/
+.leerness/previews.json

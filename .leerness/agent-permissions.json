@@ -27,6 +27,6 @@
     "filesystem.delete",
     "network.fetch"
   ],
-  "generatedAt": "2026-10-29T01:54:59.144Z",
-  "leernessVersion": "1.36.305"
+  "generatedAt": "2026-12-01T04:12:22.732Z",
+  "leernessVersion": "2.0.0"
 }
