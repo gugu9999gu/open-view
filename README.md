@@ -1,52 +1,143 @@
 # Open View
 
-웹 프로젝트의 **UI 요소 → React 상태/핸들러 → API → DB 트랜잭션·환경변수** 흐름을 실시간 프록시·코드 원문·블루프린트 노드맵으로 확인하는 로컬 퍼스트 개발 도구입니다.
+내 웹 개발서버를 그대로 띄워 놓고, 화면의 요소를 가리키거나 누르면 **어떤 코드가 실행되고 어떤 API·DB 처리로 이어지는지** 바로 보여 주는 로컬 개발 도구입니다. 모든 것이 내 컴퓨터(127.0.0.1) 안에서만 돌아갑니다.
 
-## 플러그인으로 설치 (Claude Code · Codex)
+## 빠른 시작
 
-Node.js 22 이상이 필요합니다. 처음 실행할 때 의존성 하나(`typescript`)를 `npm ci --omit=dev`로 설치합니다.
+**준비물**: Node.js 22 이상, 그리고 `npm run dev` 같은 명령으로 로컬에서 띄울 수 있는 웹 프로젝트.
 
-**Claude Code**
+### 1단계. 설치
+
+**Claude Code**: 입력창에 아래 한 줄을 입력합니다.
 
 ```
 /plugin install open-view --marketplace gugu9999gu/open-view
 ```
 
-예전 버전에서는 `/plugin marketplace add gugu9999gu/open-view` 다음 `/plugin install open-view@open-view`를 실행합니다. 설치 후 프로젝트 폴더에서 `/open-view`를 입력하면 Studio가 열립니다(`/open-view --stop`으로 종료, `--target http://127.0.0.1:3000`으로 개발서버 지정). 웹 프로젝트에서는 입력창 위에 `Open View` 띠가 나타나 `Start Studio` · `Open Studio` · `Stop`을 바로 누를 수 있습니다.
+위 명령이 안 되는 예전 버전이라면 두 줄로 설치합니다.
 
-**Codex**
+```
+/plugin marketplace add gugu9999gu/open-view
+/plugin install open-view@open-view
+```
+
+**Codex**: 터미널에서 마켓플레이스를 추가한 뒤 Codex의 `/plugins`에서 Open View를 설치합니다.
 
 ```
 codex plugin marketplace add gugu9999gu/open-view
 ```
 
-`/plugins`에서 Open View를 설치한 뒤 "Open View Studio를 이 프로젝트로 실행해줘"처럼 요청하면 `open-view` 스킬이 Studio를 띄웁니다.
+**플러그인 없이**: 저장소를 내려받기만 하면 됩니다.
 
-**직접 실행**
-
-```bash
-node scripts/launch.mjs            # 현재 폴더 프로젝트로 Studio 실행(개발서버 포트 자동 감지), 이미 떠 있으면 재사용
-node scripts/launch.mjs --stop     # 종료
+```
+git clone https://github.com/gugu9999gu/open-view.git
 ```
 
-## 실행
+### 2단계. 내 웹 개발서버 켜기
 
-Node.js 22 이상이 필요합니다.
+확인할 프로젝트 폴더에서 평소처럼 개발서버를 켭니다.
 
-```bash
-npm install
-# 1) 정적 프로젝트 스캔
-npm start -- --project "C:/path/to/your-web-project" --port 4317
-
-# 2) 로컬 웹 개발서버와 함께 프록시 모드로 바로 띄우기 (예: Next.js :3100, 프록시 포트는 0이면 빈 포트 자동 선택)
-npm start -- --project "C:/path/to/your-web-project" --port 4317 --target http://127.0.0.1:3100 --proxy-port 0
+```
+npm run dev
 ```
 
-터미널에 표시된 `http://127.0.0.1:4317/#token=...` 전체 URL을 여세요. 인증 뒤 주소에서 토큰이 제거됩니다. 상단 **개발서버 연결** 팝오버에서도 언제든 `http://127.0.0.1:3100` 등 루프백 개발서버 프록시를 연결·해제할 수 있습니다.
+### 3단계. Studio 열기
+
+확인할 프로젝트 폴더에서 아래 중 하나를 합니다.
+
+| 쓰는 도구 | 하는 일 |
+|---|---|
+| Claude Code | `/open-view` 입력. 새 세션에서는 입력창 위 `Open View` 띠의 `Start Studio`를 눌러도 됩니다. |
+| Codex | "Open View Studio를 이 프로젝트로 실행해줘"라고 요청 |
+| 플러그인 없이 | `node <open-view 폴더>/scripts/launch.mjs` 실행 |
+
+처음 한 번은 필요한 패키지(`typescript`)를 설치하느라 조금 걸립니다. 끝나면 이런 안내가 나옵니다.
+
+```
+Open View Studio started: http://127.0.0.1:4317/#token=…
+Project: C:\work\my-shop
+Live dev server: http://127.0.0.1:3000 (proxied at http://127.0.0.1:52811)
+```
+
+`http://127.0.0.1:4317/#token=…` **주소 전체**를 브라우저로 엽니다. 개발서버 포트(위 예시의 3000)는 자동으로 찾습니다.
+
+### 4단계. 써 보기
+
+- **왼쪽 화면**의 버튼·입력칸·글자에 마우스를 올리면 그 요소의 소스 파일과 줄, 연결된 핸들러가 보입니다.
+- 버튼을 누르면 **실행 경로 요약**에 실제로 거친 단계(핸들러 → API → 서버 → DB)가 결과(응답 코드, COMMIT/ROLLBACK)와 함께 나옵니다.
+- **블루프린트** 탭의 `실행 재생`을 누르면 그 과정을 순서대로 다시 보여 줍니다.
+- **미사용 코드** 탭에서 어디서도 쓰이지 않는 함수·파일을, **언어** 탭에서 프로젝트 언어 비율을 확인합니다.
+
+### 5단계. 끄기
+
+| 쓰는 도구 | 하는 일 |
+|---|---|
+| Claude Code | `/open-view --stop` 또는 띠의 `Stop` |
+| Codex | "Open View 꺼줘" |
+| 플러그인 없이 | `node <open-view 폴더>/scripts/launch.mjs --stop` |
+
+## 선택: DB 트랜잭션까지 보기
+
+Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰는 앱이라면, 앱 코드를 고치지 않고도 요청마다 실행된 쿼리·트랜잭션·잠금을 볼 수 있습니다.
+
+1. 3단계로 Studio를 먼저 엽니다. 안내 끝에 나오는 세 값(`NODE_OPTIONS`, `OPEN_VIEW_INGEST_URL`, `OPEN_VIEW_TOKEN`)을 그대로 복사합니다.
+2. 켜 둔 개발서버를 끄고, 그 세 값을 넣어 다시 켭니다.
+
+   PowerShell:
+
+   ```powershell
+   $env:NODE_OPTIONS = "--import file:///…/open-view/lib/preload.mjs"
+   $env:OPEN_VIEW_INGEST_URL = "http://127.0.0.1:4317/api/ingest"
+   $env:OPEN_VIEW_TOKEN = "안내에 나온 토큰"
+   npm run dev
+   ```
+
+   macOS · Linux · Git Bash:
+
+   ```bash
+   NODE_OPTIONS="--import file:///…/open-view/lib/preload.mjs" \
+   OPEN_VIEW_INGEST_URL="http://127.0.0.1:4317/api/ingest" \
+   OPEN_VIEW_TOKEN="안내에 나온 토큰" \
+   npm run dev
+   ```
+
+3. 앱에서 저장·신청 같은 동작을 하면 **DB · 트랜잭션** 탭에 기록이 쌓입니다.
+
+- Studio를 끄고 다시 켜면 토큰이 바뀝니다. 개발서버도 새 토큰으로 다시 켜야 합니다. 옛 토큰이면 실행 로그에 경고가 뜹니다.
+- Open View를 꺼도 앱은 정상 동작합니다(기록만 빠집니다).
+- Supabase·Firebase처럼 **브라우저가 DB를 직접 부르는 앱**은 이 방식으로 잡히지 않습니다. 그런 호출은 실행 로그의 네트워크 요청(주소·상태·시간)으로 확인합니다.
+
+## 문제 해결
+
+| 증상 | 해결 |
+|---|---|
+| `No dev server detected` | 개발서버를 먼저 켜고 다시 실행하거나, 포트를 직접 지정합니다: `/open-view --target http://127.0.0.1:5173` |
+| 엉뚱한 개발서버에 붙었다 | `--stop`으로 끈 뒤 `--target`으로 원하는 포트를 지정해 다시 엽니다. |
+| Studio 위쪽에 `서버 세션 필요` 또는 `세션 인증 실패`가 보인다 | `#token=…`까지 포함한 **주소 전체**로 엽니다. Studio를 다시 켰다면 토큰이 바뀌었으니 새 주소를 열고, 이미 열려 있던 탭이면 새로고침(F5)합니다. |
+| DB · 트랜잭션 탭이 비어 있다 | ① 위 세 값을 넣고 개발서버를 켰는지 ② Studio를 다시 켜서 토큰이 바뀌지 않았는지(실행 로그 경고 확인) ③ 브라우저가 DB를 직접 부르는 앱인지 확인합니다. |
+| 실행 로그에 `N건이 전달되지 못했어요` | 개발서버가 컴파일 등으로 바빠 기록 일부가 빠진 것입니다. 같은 동작을 다시 하면 정상 기록됩니다. |
+| PowerShell에서 넣은 값이 적용되지 않는다 | `$env:`로 넣은 값은 **그 창에서만** 유지됩니다. 같은 창에서 `npm run dev`를 실행합니다. |
+
+## 실행기 옵션
+
+`/open-view` 뒤나 `node scripts/launch.mjs` 뒤에 붙입니다.
+
+| 옵션 | 뜻 |
+|---|---|
+| `--target http://127.0.0.1:<포트>` | 연결할 개발서버를 직접 지정 |
+| `--stop` | 이 프로젝트의 Studio 끄기 |
+| `--status` | 켜져 있는지 확인만 하기 |
+| `--port <번호>` | Studio 포트 (기본 4317, 쓰는 중이면 다음 빈 포트) |
+| `--project <폴더>` | 현재 폴더가 아닌 다른 프로젝트 열기 |
+| `--json` | 결과를 JSON 한 줄로 출력 |
+
+개발서버 포트는 `.claude/launch.json` → `package.json`의 `dev`/`start` 스크립트(`-p`, `--port`) → 프레임워크 기본 포트(Next.js 3000, Vite 5173 등) 순서로, **실제로 열려 있는 포트만** 찾습니다. 같은 프로젝트에서 다시 실행하면 이미 켜진 Studio를 그대로 씁니다.
+
+## 할 수 있는 것
 
 - **페이지 코드 원문**: 클릭/호버한 요소의 실제 소스 파일과 줄 번호, `tsconfig.json` `@/*` 경로를 조회하고 `Alt+클릭` 또는 조작 시 결과를 고정합니다.
 - **코드 노드맵 (블루프린트 화이트보드)**: `UI · Route → State → Function → API → DB` 참조·실행 그래프를 `좌 → 우 (UE)` / `우 → 좌` 방향, 시맨틱 줌, `Ctrl+휠`로 탐색합니다.
-- **환경변수 · DB 트랜잭션**: `.env*` 파일 존재 여부와 DB URL(`postgres://***@host/db`, `***.supabase.co`)을 마스킹해 표시하고, 동시 `POST/PUT/PATCH/DELETE` 요청 중첩(Race) 및 `lib/trace-sdk.mjs` 기반 `BEGIN` / `FOR UPDATE` / `COMMIT` 스윔레인을 추적합니다.
+- **환경변수 · DB 트랜잭션**: `.env*` 파일 존재 여부와 DB URL(`postgres://***@host/db`, `***.supabase.co`)을 마스킹해 표시하고, 동시 `POST/PUT/PATCH/DELETE` 요청 중첩(Race) 및 `BEGIN` / `FOR UPDATE` / `COMMIT` 스윔레인을 추적합니다.
 - **실행 경로 요약**: 호버·클릭한 요소가 실제로 거치는 단계만 보여 줍니다(텍스트 3단계, 입력칸 3단계, 저장 버튼 7단계 등). 클릭한 경로에는 응답 코드·소요 시간·COMMIT/ROLLBACK이 붙습니다.
 - **블루프린트 실행 재생**: 경로 노드에 실행 순번과 방향 화살표를 표시하고, `실행 재생`으로 단계 순서대로 움직임을 재생합니다. 노드를 선택하면 연결된 화면 요소가 왼쪽 페이지에서 강조됩니다.
 - **미사용 코드**: 어디에서도 호출·참조·import되지 않는 함수·컴포넌트·클래스·파일을 찾습니다(코드를 실행하지 않는 정적 분석).
@@ -65,20 +156,16 @@ npm start -- --project "C:/path/to/your-web-project" --port 4317 --target http:/
 | Python · Go · Ruby · PHP · Java · C# 웹 서버 | 프록시 수준 | 화면·요청·콘솔. 서버·DB 기록은 `/api/ingest`로 직접 보내면 표시 |
 | 모바일 네이티브 · 게임 엔진 · 비HTTP 앱 | 미지원 | 웹 개발서버용 도구 |
 
-## DB·트랜잭션 자동 계측 (대상 앱 수정 없음)
+## 고급: 서버를 직접 실행
 
-Open View를 먼저 띄운 뒤, 대상 앱을 실행하는 터미널에서 아래 환경변수를 주고 평소처럼 개발서버를 실행합니다. `postgres`(postgres.js·Drizzle)와 `pg`의 쿼리·`BEGIN`/`FOR UPDATE`/`COMMIT`/`ROLLBACK`·커밋 후 쿼리가 HTTP 요청별로 기록됩니다.
+실행기 없이 서버만 띄울 때입니다(Open View 폴더에서).
 
-```powershell
-$env:NODE_OPTIONS = "--import file:///C:/path/to/open-view/lib/preload.mjs"
-$env:OPEN_VIEW_INGEST_URL = "http://127.0.0.1:4317/api/ingest"
-$env:OPEN_VIEW_TOKEN = "<Open View가 출력한 token 값>"
-npm run dev
+```bash
+npm install
+npm start -- --project "C:/path/to/your-web-project" --port 4317 --target http://127.0.0.1:3000 --proxy-port 0
 ```
 
-- Open View를 다시 시작하면 토큰이 바뀝니다. 대상 앱도 새 토큰으로 다시 시작하세요. 옛 토큰으로 보낸 기록은 거절되고 Studio 실행 로그에 경고가 표시됩니다.
-- Open View가 꺼져 있어도 대상 앱은 그대로 동작합니다(기록만 빠짐).
-- 직접 span을 보내려면 `lib/trace-sdk.mjs`를 쓸 수 있습니다. 미연동 시에도 프록시 HTTP 동시성 알람과 AST 힌트는 동작합니다.
+터미널에 나온 `http://127.0.0.1:4317/#token=...` 주소 전체를 엽니다. 상단 **개발서버 연결**에서 개발서버를 바꿀 수도 있습니다. 서버·DB 기록을 직접 보내려면 `lib/trace-sdk.mjs`를 씁니다.
 
 ## 문서
 
