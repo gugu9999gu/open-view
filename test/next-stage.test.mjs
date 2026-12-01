@@ -18,6 +18,17 @@ import { scanProject, scanSingleFileUpdate } from '../lib/scanner.mjs';
 import { createServer } from '../server.mjs';
 import { TraceHub } from '../lib/trace-hub.mjs';
 
+test('out-of-order spans keep execution order and lost spans are reported once', () => {
+  const hub = new TraceHub();
+  hub.ingestServerSpan({ kind: 'db', traceId: 'r', txId: 't', op: 'FOR UPDATE', sql: 'select 1 for update', seq: 2 });
+  hub.ingestServerSpan({ kind: 'db', traceId: 'r', txId: 't', op: 'BEGIN', seq: 1, dropped: 2 });
+  hub.ingestServerSpan({ kind: 'db', traceId: 'r', txId: 't', op: 'COMMIT', seq: 3, dropped: 2 });
+  assert.deepEqual(hub.transactions[0].spans.map((s) => s.op), ['BEGIN', 'FOR UPDATE', 'COMMIT']);
+  const warnings = hub.events.filter((e) => e.channel === 'OPEN VIEW');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /2건/);
+});
+
 test('autocommit query groups are not left as active transactions', () => {
   const hub = new TraceHub();
   hub.ingestServerSpan({ kind: 'db', traceId: 'req-1', op: 'SELECT', sql: 'select 1' });
@@ -177,6 +188,11 @@ test('preload wrapPostgresSqlInstance preserves PendingQuery .values(), transact
     assert.ok(ops.includes('INSERT'), `Expected INSERT in ${ops.join(',')}`);
     assert.ok(ops.includes('COMMIT'), `Expected COMMIT in ${ops.join(',')}`);
     assert.ok(ops.includes('UPDATE'), `Expected UPDATE in ${ops.join(',')}`);
+
+    // seq follows execution order even though each span travels on its own connection.
+    assert.ok(received.every((s) => Number.isInteger(s.seq) && s.dropped === 0), 'every span carries seq and dropped');
+    const bySeq = [...received].sort((a, b) => a.seq - b.seq).map((s) => s.op);
+    assert.deepEqual(bySeq, ['BEGIN', 'FOR UPDATE', 'INSERT', 'COMMIT', 'UPDATE']);
 
     const lockSpan = received.find((s) => s.op === 'FOR UPDATE');
     assert.equal(lockSpan.hasLock, true);

@@ -20,8 +20,23 @@ npm start -- --project "C:/path/to/your-web-project" --port 4317 --target http:/
 - **페이지 코드 원문**: 클릭/호버한 요소의 실제 소스 파일과 줄 번호, `tsconfig.json` `@/*` 경로를 조회하고 `Alt+클릭` 또는 조작 시 결과를 고정합니다.
 - **코드 노드맵 (블루프린트 화이트보드)**: `UI · Route → State → Function → API → DB` 참조·실행 그래프를 `좌 → 우 (UE)` / `우 → 좌` 방향, 시맨틱 줌, `Ctrl+휠`로 탐색합니다.
 - **환경변수 · DB 트랜잭션**: `.env*` 파일 존재 여부와 DB URL(`postgres://***@host/db`, `***.supabase.co`)을 마스킹해 표시하고, 동시 `POST/PUT/PATCH/DELETE` 요청 중첩(Race) 및 `lib/trace-sdk.mjs` 기반 `BEGIN` / `FOR UPDATE` / `COMMIT` 스윔레인을 추적합니다.
+- **실행 경로 요약**: 호버·클릭한 요소가 실제로 거치는 단계만 보여 줍니다(텍스트 3단계, 입력칸 3단계, 저장 버튼 7단계 등). 클릭한 경로에는 응답 코드·소요 시간·COMMIT/ROLLBACK이 붙습니다.
+- **블루프린트 실행 재생**: 경로 노드에 실행 순번과 방향 화살표를 표시하고, `실행 재생`으로 단계 순서대로 움직임을 재생합니다. 노드를 선택하면 연결된 화면 요소가 왼쪽 페이지에서 강조됩니다.
+- **미사용 코드**: 어디에서도 호출·참조·import되지 않는 함수·컴포넌트·클래스·파일을 찾습니다(코드를 실행하지 않는 정적 분석).
+- **언어 구성**: 프로젝트의 언어별 비율(%)과 각 언어에 대한 Open View 지원 수준을 보여 줍니다.
 
 `public/index.html`은 외부 리소스 없는 순수 CSS/단일 스크립트 UI입니다.
+
+## 지원 언어·스택
+
+| 대상 | 지원 수준 | 볼 수 있는 것 |
+|---|---|---|
+| TypeScript · JavaScript (JSX/TSX) — React, Next.js App/Pages Router, Vite(React), Node.js 서버 | 전체 지원 | 호버 소스 줄, 핸들러·상태·API·서버 경로, 미사용 코드 |
+| PostgreSQL — postgres.js, pg, Drizzle | 전체 지원 | 대상 앱 수정 없이 요청별 쿼리·트랜잭션·잠금 |
+| HTML · CSS · SCSS | 화면 표시 | 프록시된 화면 위 요소 호버·위치 |
+| Vue · Svelte · Astro | 프록시 수준 | 화면·요청·콘솔 (템플릿 소스 줄 매핑은 아직 없음) |
+| Python · Go · Ruby · PHP · Java · C# 웹 서버 | 프록시 수준 | 화면·요청·콘솔. 서버·DB 기록은 `/api/ingest`로 직접 보내면 표시 |
+| 모바일 네이티브 · 게임 엔진 · 비HTTP 앱 | 미지원 | 웹 개발서버용 도구 |
 
 ## DB·트랜잭션 자동 계측 (대상 앱 수정 없음)
 
