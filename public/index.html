@@ -896,13 +896,162 @@
   </div>
 
   <script>
-    const STAGE_DEFS = [
-      { id: "ui", label: "1. UI 요소", jump: "source" },
-      { id: "state", label: "2. 상태·입력", jump: "source" },
-      { id: "handler", label: "3. 핸들러", jump: "source" },
-      { id: "api", label: "4. API 요청", jump: "logs" },
-      { id: "db", label: "5. DB·트랜잭션", jump: "db" },
-    ];
+    // ov:exec-path:start — pure graph walk, also loaded by test/exec-path.test.mjs
+    const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+    const ANON_FN = new Set(["inline handler", "anonymous"]);
+
+    function graphIndex() {
+      const g = state.graph;
+      if (!g) return null;
+      if (state.graphIndexFor !== g) {
+        const out = new Map();
+        for (const e of g.edges || []) {
+          if (!out.has(e.source)) out.set(e.source, []);
+          out.get(e.source).push(e);
+        }
+        state.graphIndexFor = g;
+        state.graphIndex = { out };
+      }
+      return state.graphIndex;
+    }
+
+    const edgesOut = (idx, id, kinds) => (idx.out.get(id) || []).filter((e) => kinds.includes(e.kind));
+    const nodeOf = (id) => state.allNodeById.get(id);
+    const dbOpLabel = (d) => `${String(d.opKind || "query").toUpperCase()}${d.tableHint ? " " + d.tableHint : ""}`;
+    const fnsInFile = (fileKey) => (state.graph?.nodes || []).filter((n) => n.kind === "function" && n.path === fileKey);
+    const within = (fn, line) => (fn.line || 0) <= line && line <= (fn.endLine || fn.line || 0);
+
+    function enclosingComponent(fileKey, line) {
+      const named = fnsInFile(fileKey).filter((f) => !ANON_FN.has(f.label) && (f.line || 0) <= line);
+      const inside = named.filter((f) => f.endLine && within(f, line));
+      const pool = inside.length ? inside : named;
+      return pool.sort((a, b) => (b.line || 0) - (a.line || 0))[0] || null;
+    }
+
+    // A route file runs the method handler plus callbacks nested inside it (e.g. db.transaction(async (tx) => ...)).
+    function serverFunctionsFor(idx, fileId, method) {
+      const fns = edgesOut(idx, fileId, ["declares"]).map((e) => nodeOf(e.target)).filter(Boolean);
+      const handlers = fns.filter((f) => HTTP_METHODS.has(f.label));
+      const picked = method && handlers.some((h) => h.label === method) ? handlers.filter((h) => h.label === method) : handlers;
+      return fns.filter((f) => picked.includes(f) || (!HTTP_METHODS.has(f.label) && picked.some((h) => h.endLine && within(h, f.line || 0))));
+    }
+
+    function collectDbOps(idx, fnIds, depth = 0, seen = new Set()) {
+      const ops = [];
+      for (const id of fnIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        for (const e of edgesOut(idx, id, ["queries-db"])) { const d = nodeOf(e.target); if (d) ops.push(d); }
+        if (depth < 2) ops.push(...collectDbOps(idx, edgesOut(idx, id, ["calls"]).map((e) => e.target), depth + 1, seen));
+      }
+      return [...new Map(ops.map((d) => [d.id, d])).values()]
+        .sort((a, b) => String(a.path).localeCompare(String(b.path)) || (a.line || 0) - (b.line || 0));
+    }
+
+    function dbSteps(ops, apiPath, dbLabel = "DB") {
+      const steps = [];
+      const tx = ops.find((d) => d.opKind === "transaction");
+      const inTx = ops.filter((d) => d.inTransaction && d.opKind !== "transaction");
+      const outside = ops.filter((d) => !d.inTransaction && d.opKind !== "transaction");
+      const before = outside.filter((d) => !tx || d.path !== tx.path || (d.line || 0) < (tx.line || 0));
+      const after = outside.filter((d) => !before.includes(d));
+      const add = (kind, label, list) => {
+        if (!list.length) return;
+        steps.push({ kind, label, apiPath, nodeIds: list.map((d) => d.id), fileKey: list[0].path, line: list[0].line, tab: "db",
+          title: list.map((d) => `${dbOpLabel(d)} · ${d.path}:${d.line}`).join("\n") });
+      };
+      add("db", `${dbLabel} ${before.map(dbOpLabel).join("·")}`, before);
+      if (tx || inTx.length) add("db-tx", `트랜잭션 ${inTx.map(dbOpLabel).join("·") || "BEGIN…COMMIT"}`, tx ? [tx, ...inTx] : inTx);
+      add("db-post", `트랜잭션 밖 ${after.map(dbOpLabel).join("·")}`, after);
+      return steps;
+    }
+
+    function observedMethod(api) {
+      const r = [...(state.traces?.requests || [])].reverse().find((x) => x.matchedApiRoute === api.label || x.path === api.label);
+      return r?.method || null;
+    }
+
+    // Steps of what actually runs for one element, in source order. Length depends on the element.
+    function buildExecPath(meta, { forSync = false } = {}) {
+      if (!meta) return [];
+      const idx = graphIndex();
+      const comp = meta.fileKey && state.graph ? enclosingComponent(meta.fileKey, meta.line || 1) : null;
+      const routeNode = forSync ? null : matchRouteNode(state.currentRoute);
+      const steps = [{
+        kind: "ui", label: `${meta.tag || "요소"} ${String(meta.summary || "").slice(0, 24)}`.trim() + (meta.estimated ? " (추정)" : ""),
+        nodeIds: [routeNode?.id, comp?.id].filter(Boolean), fileKey: meta.fileKey, line: meta.line, tab: "source",
+      }];
+      if (!idx) return steps;
+      const seenFn = new Set();
+
+      const pushApi = (api) => {
+        if (!api) return;
+        const method = observedMethod(api) || ((api.methods || []).length === 1 ? api.methods[0] : null);
+        steps.push({ kind: "api", label: `${method || (api.methods || []).join("/") || "요청"} ${api.label}`, apiPath: api.label, nodeIds: [api.id], fileKey: api.path, line: 1, tab: "logs" });
+        const fileId = edgesOut(idx, api.id, ["implemented-by"])[0]?.target;
+        if (!fileId) return;
+        const fns = serverFunctionsFor(idx, fileId, method);
+        const handler = fns.find((f) => HTTP_METHODS.has(f.label)) || fns[0];
+        if (handler) steps.push({ kind: "server", label: `서버 ${handler.label}()`, apiPath: api.label, title: `${handler.path}:${handler.line}`, nodeIds: fns.map((f) => f.id), fileKey: handler.path, line: handler.line, tab: "source" });
+        steps.push(...dbSteps(collectDbOps(idx, fns.map((f) => f.id)), api.label));
+      };
+
+      const expandFn = (fnId, depth) => {
+        if (seenFn.has(fnId) || depth > 3) return;
+        seenFn.add(fnId);
+        const effects = edgesOut(idx, fnId, ["calls", "fetches-api", "updates-state", "queries-db"])
+          .sort((a, b) => (Number(a.evidence?.line) || 0) - (Number(b.evidence?.line) || 0));
+        const directDb = [];
+        for (const e of effects) {
+          const t = nodeOf(e.target);
+          if (!t) continue;
+          if (e.kind === "calls" && t.kind === "function") {
+            steps.push({ kind: "fn", label: `${t.label}()`, nodeIds: [t.id], fileKey: t.path, line: t.line, tab: "source" });
+            expandFn(t.id, depth + 1);
+          } else if (e.kind === "fetches-api") pushApi(t);
+          else if (e.kind === "updates-state") steps.push({ kind: "state", label: `상태 ${t.stateVar || t.label}`, title: `${t.label} · ${t.path}:${t.line}`, nodeIds: [t.id], fileKey: t.path, line: t.line, tab: "source" });
+          else if (e.kind === "queries-db") directDb.push(t);
+        }
+        steps.push(...dbSteps(directDb, null));
+      };
+
+      const handlers = meta.handlers || [];
+      for (const h of handlers) {
+        const fn = (h.targetNodeId && nodeOf(h.targetNodeId)) || (h.targetName && meta.fileKey ? fnsInFile(meta.fileKey).find((f) => f.label === h.targetName) : null);
+        steps.push({ kind: "handler", label: fn && !ANON_FN.has(fn.label) ? `${h.event} → ${fn.label}()` : h.event, title: `${h.event} → ${h.targetName}`,
+          nodeIds: fn ? [fn.id] : [], fileKey: fn?.path || meta.fileKey, line: h.line || fn?.line || meta.line, tab: "source" });
+        if (fn) expandFn(fn.id, 0);
+      }
+      if (!handlers.length && comp) {
+        steps.push({ kind: "render", label: `렌더 ${comp.label}`, title: `${comp.path}:${comp.line}`, nodeIds: [comp.id], fileKey: comp.path, line: comp.line, tab: "source" });
+        for (const e of edgesOut(idx, comp.id, ["fetches-api"])) pushApi(nodeOf(e.target));
+        steps.push(...dbSteps(collectDbOps(idx, [comp.id]), null, "렌더 데이터"));
+      }
+      return steps.filter((s, i) => i === 0 || s.kind !== steps[i - 1].kind || s.label !== steps[i - 1].label).slice(0, 14);
+    }
+
+    // UI elements whose execution path passes through a blueprint node (for highlighting them in the page).
+    function elementsForNode(nodeId) {
+      const node = nodeOf(nodeId);
+      const out = [];
+      for (const [fk, list] of Object.entries(state.graph?.uiElements || {})) {
+        for (const item of list) {
+          const hit = node?.kind === "route"
+            ? fk === node.path
+            : buildExecPath({ fileKey: fk, line: item.line, tag: `<${item.tag}>`, summary: item.text, handlers: item.handlers || [] }, { forSync: true })
+                .some((s) => s.nodeIds.includes(nodeId));
+          if (!hit) continue;
+          out.push({
+            ovSrc: `${fk}:${item.line}`, id: item.id || null, name: item.name || null, placeholder: item.placeholder || null,
+            tag: /^[a-z]/.test(item.tag) ? item.tag : null, text: String(item.text || "").trim().slice(0, 40) || null,
+            handlerNames: (item.handlers || []).map((h) => nodeOf(h.targetNodeId)?.label).filter((l) => l && !ANON_FN.has(l)),
+          });
+        }
+      }
+      // Elements with their own handler or id are the precise matches; plain containers come last.
+      return out.sort((a, b) => Number(Boolean(b.handlerNames.length || b.id)) - Number(Boolean(a.handlerNames.length || a.id))).slice(0, 12);
+    }
+    // ov:exec-path:end
 
     const ROLE_META = {
       container: { badge: "컨테이너", accent: "#2dd4bf" },
@@ -1005,6 +1154,11 @@
       bpPanY: 16,
       bpNodeOffsets: {},
       bpActiveNodeIds: new Set(),
+      bpSyncedNodeId: null,
+      execPath: [],
+      execPinnedAt: null,
+      execActiveKind: null,
+      execStatusMsg: "",
       allNodeById: new Map(),
       boardNodeById: new Map(),
       sseRenderRaf: null,
@@ -1072,6 +1226,8 @@
 
     function clearResultPin() {
       state.resultPinned = false;
+      state.execPinnedAt = null;
+      updatePipeline();
       state.lineFocus.exec = [];
       $("clear-result-pin-btn").classList.add("ov-hidden");
       renderSourceCodeViewer();
@@ -1452,13 +1608,83 @@
       });
     }
 
-    function updatePipeline(activeStageId, msg) {
-      $("pipeline-status-text").textContent = msg || "대기 중";
-      $("pipeline-flow").innerHTML = STAGE_DEFS.map((st, idx) => {
-        const active = st.id === activeStageId;
-        return `${idx > 0 ? '<span class="text-muted text-xs">→</span>' : ""}<button data-jump-tab="${st.jump}" class="ov-ctrl ov-ctrl-sm font-mono shrink-0" style="${active ? "border-color:var(--accent);color:var(--accent);" : ""}">${escapeHtml(st.label)}</button>`;
+    // What the latest request after the pinning click actually did at this step.
+    function stepRuntime(step) {
+      if (!state.execPinnedAt || !step.apiPath) return null;
+      const r = [...(state.traces.requests || [])].reverse()
+        .find((x) => (x.matchedApiRoute === step.apiPath || x.path === step.apiPath) && Date.parse(x.ts) >= state.execPinnedAt - 1000);
+      if (!r) return null;
+      const done = typeof r.status === "number";
+      if (step.kind === "api") return done ? { text: String(r.status), ok: r.status < 400 } : { text: "진행 중", ok: null };
+      if (step.kind === "server") return done && typeof r.durationMs === "number" ? { text: `${Math.round(r.durationMs)}ms`, ok: r.status < 400 } : null;
+      const txs = (state.traces.transactions || []).filter((t) => t.traceId === r.traceId);
+      const spans = txs.flatMap((t) => t.spans || []);
+      if (step.kind === "db-tx") {
+        const tx = txs.find((t) => (t.spans || []).some((s) => s.op === "BEGIN"));
+        if (!tx) return null;
+        return tx.status === "committed" ? { text: "COMMIT", ok: true } : tx.status === "rolled-back" ? { text: "ROLLBACK", ok: false } : { text: "진행 중", ok: null };
+      }
+      if (step.kind === "db-post") return spans.some((s) => s.isOutsideTx) ? { text: "실행됨", ok: true } : null;
+      if (step.kind === "db") return spans.some((s) => !s.isOutsideTx && s.op !== "BEGIN") ? { text: "실행됨", ok: true } : null;
+      return null;
+    }
+
+    function setExecPath(meta, { pin = false } = {}) {
+      if (state.resultPinned && !pin) return; // a clicked result stays until it is unpinned
+      state.execPath = buildExecPath(meta);
+      state.execPinnedAt = pin ? Date.now() : null;
+      state.bpActiveNodeIds = new Set(state.execPath.flatMap((s) => s.nodeIds));
+      if (state.activeTab === "flowmap") scheduleBlueprintRender();
+    }
+
+    function scheduleBlueprintRender() {
+      if (state.bpRenderRaf) return;
+      state.bpRenderRaf = requestAnimationFrame(() => {
+        state.bpRenderRaf = null;
+        if (state.activeTab === "flowmap") renderBlueprintBoard();
+      });
+    }
+
+    function updatePipeline(activeKind, msg) {
+      if (msg) state.execStatusMsg = msg;
+      if (activeKind !== undefined) state.execActiveKind = activeKind;
+      const steps = state.execPath || [];
+      $("pipeline-status-text").textContent = `${steps.length ? `${steps.length}단계 · ` : ""}${state.execStatusMsg || "대기 중"}`;
+      const flow = $("pipeline-flow");
+      if (!steps.length) {
+        flow.innerHTML = `<span class="text-11 text-muted">요소에 마우스를 올리거나 조작하면 실제로 실행되는 단계가 여기에 표시돼요</span>`;
+        return;
+      }
+      flow.innerHTML = steps.map((st, i) => {
+        const rt = stepRuntime(st);
+        const color = rt?.ok === true ? "var(--success)" : rt?.ok === false ? "var(--error)" : st.kind === state.execActiveKind ? "var(--accent)" : "";
+        const label = st.label.length > 34 ? st.label.slice(0, 33) + "…" : st.label;
+        return `${i ? '<span class="text-muted text-xs">→</span>' : ""}<button data-step="${i}" class="ov-ctrl ov-ctrl-sm font-mono shrink-0" style="${color ? `border-color:${color};color:${color};` : ""}" title="${escapeHtml(st.title || st.label)}">${i + 1}. ${escapeHtml(label)}${rt ? ` · <span class="tnum">${escapeHtml(rt.text)}</span>` : ""}</button>`;
       }).join("");
-      $("pipeline-flow").querySelectorAll("[data-jump-tab]").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.jumpTab)));
+      flow.querySelectorAll("[data-step]").forEach((b) => b.addEventListener("click", () => {
+        const st = steps[Number(b.dataset.step)];
+        if (st.kind !== "ui" && st.nodeIds.length) {
+          state.bpSelectedNodeId = st.nodeIds[st.nodeIds.length - 1];
+          if (state.activeTab === "flowmap") renderBlueprintBoard();
+          else syncPageHighlight(state.bpSelectedNodeId);
+        }
+        if (st.tab === "source" && st.fileKey) { openSourceFile(st.fileKey, { lockedByUser: true, focusLine: st.line || 1 }); setTab("source"); }
+        else setTab(st.tab);
+      }));
+    }
+
+    // Blueprint selection → highlight the matching elements inside the page on the left.
+    function syncPageHighlight(nodeId) {
+      state.bpSyncedNodeId = nodeId;
+      if (!nodeId) { sendBridgeControl("ov:clear-sync"); return; }
+      state.bpSyncLabel = nodeOf(nodeId)?.label || "";
+      const targets = elementsForNode(nodeId);
+      if (!targets.length) {
+        sendBridgeControl("ov:clear-sync");
+        updatePipeline(undefined, `블루프린트 ${state.bpSyncLabel}: 연결된 화면 요소가 없어요`);
+        return;
+      }
+      sendBridgeControl("ov:sync-highlight", { targets });
     }
 
     function buildLiveBlueprintGraph() {
@@ -1489,7 +1715,9 @@
         }
       }
 
-      const selectedNodes = [...pickedIds].map((id) => nodeMap.get(id)).filter(Boolean).slice(0, 40);
+      // Nodes on the element's execution path come first so the board always shows what the page is doing.
+      const ordered = new Set([...state.bpActiveNodeIds].filter((id) => nodeMap.get(id)?.kind !== "project").concat([...pickedIds]));
+      const selectedNodes = [...ordered].map((id) => nodeMap.get(id)).filter(Boolean).slice(0, 40);
       const selectedIdSet = new Set(selectedNodes.map((n) => n.id));
       const cols = [[], [], [], [], []];
       for (const n of selectedNodes) {
@@ -1519,6 +1747,14 @@
         if (e.kind === "contains" || e.kind === "declares" || e.kind === "declares-state") continue;
         const isExec = e.kind === "calls" || e.kind === "fetches-api" || e.kind === "queries-db" || e.kind.startsWith("handler:");
         bpEdges.push({ from: e.source, to: e.target, kind: isExec ? "exec" : "ref", label: e.kind });
+      }
+      // Join consecutive path steps that the static graph links only through a file node (API → server handler).
+      const path = state.execPath || [];
+      for (let i = 1; i < path.length; i++) {
+        const from = path[i - 1].nodeIds[path[i - 1].nodeIds.length - 1], to = path[i].nodeIds[0];
+        if (from && to && from !== to && selectedIdSet.has(from) && selectedIdSet.has(to) && !bpEdges.some((e) => e.from === from && e.to === to)) {
+          bpEdges.push({ from, to, kind: "exec", label: "실행 순서" });
+        }
       }
       return { nodes: bpNodes, edges: bpEdges };
     }
@@ -1627,6 +1863,7 @@
       renderBlueprintEdges(graph);
       renderBpRefInspector(graph);
       applyBpTransform();
+      if (state.bpSyncedNodeId !== state.bpSelectedNodeId) syncPageHighlight(state.bpSelectedNodeId);
     }
 
     function renderBlueprintEdges(graph) {
@@ -2198,7 +2435,7 @@
 
       const topHandler = matchedHandlers[0] ? `${matchedHandlers[0].event} → ${matchedHandlers[0].targetName}` : payload.reactComponent || `<${payload.tag}>`;
       return {
-        role: payload.role || "container", tag: `<${payload.tag}>`, handler: topHandler,
+        role: payload.role || "container", tag: `<${payload.tag}>`, handler: topHandler, handlers: matchedHandlers || [],
         fileKey: matchedFile || "", line: matchedLine || 1, estimated,
         summary: payload.text || `${payload.tag}${payload.id ? "#" + payload.id : ""} 요소`,
         hint: payload.isSecretInput ? "비밀번호 입력칸 — 값은 수집하지 않습니다." : "",
@@ -2247,6 +2484,12 @@
         return;
       }
       if (type === "hover-leave") { if (!state.hoverPinned) $("hover-toast").classList.add("ov-hidden"); return; }
+      if (type === "sync-highlight-result") {
+        updatePipeline(undefined, payload.matched
+          ? `블루프린트 ${state.bpSyncLabel} → 좌측 ${payload.matched}개 요소 강조${payload.estimated ? " (추정 포함)" : ""}`
+          : `블루프린트 ${state.bpSyncLabel}: 지금 페이지에는 연결된 요소가 없어요`);
+        return;
+      }
       if (type === "console") {
         apiJson("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "console", ...payload }) }).catch(() => {});
         return;
@@ -2273,7 +2516,8 @@
         state.lastHoverMeta = meta;
         if (type === "pin-hover") state.hoverPinned = true;
         showHoverToast(meta, anchorRect);
-        updatePipeline("ui", `호버: ${meta.handler} (${payload.route || state.currentRoute})`);
+        setExecPath(meta);
+        if (!state.resultPinned) updatePipeline("ui", `호버: ${meta.handler} (${payload.route || state.currentRoute})`);
         if (meta.fileKey && !state.resultPinned && !state.userLockedFile) await openSourceFile(meta.fileKey, { lockedByUser: false, focusLine: meta.line });
         else renderSourceAccessBanner();
 
@@ -2299,7 +2543,11 @@
           state.lastHoverMeta = meta;
           if (meta.fileKey && !state.userLockedFile) await openSourceFile(meta.fileKey, { lockedByUser: false, focusLine: meta.line, isExec: true });
           else renderSourceAccessBanner();
+          setExecPath(meta, { pin: true });
           updatePipeline(payload.eventType === "change" || payload.eventType === "input" ? "state" : "handler", `${payload.eventType}: ${meta.handler}`);
+        } else if (type === "interaction" && payload.eventType === "focus") {
+          setExecPath(meta);
+          updatePipeline("ui", `포커스: ${meta.handler}`);
         }
         apiJson("/api/events", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -2737,6 +2985,7 @@
       state.sseRenderRaf = requestAnimationFrame(() => {
         state.sseRenderRaf = null;
         renderLogsTab(); renderDbTab(); renderEnvTab();
+        if (state.execPinnedAt) updatePipeline();
       });
     }
 
