@@ -215,3 +215,7 @@ leerness release pack --close --auto-main-push
 
 Last synced by Leerness v2.0.0: 2026-12-01
 <!-- leerness:project-readme:end -->
+
+## 라이선스
+
+[MIT](LICENSE)
