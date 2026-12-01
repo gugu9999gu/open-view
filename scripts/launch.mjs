@@ -79,7 +79,8 @@ async function detectTarget() {
 
 function ensureDependencies() {
   if (fs.existsSync(path.join(root, 'node_modules', 'typescript', 'package.json'))) return;
-  const r = spawnSync('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund'], { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' });
+  // npm's own output goes to stderr so --json stays parseable; a fixed command string needs no argument escaping.
+  const r = spawnSync('npm ci --omit=dev --no-audit --no-fund', { cwd: root, stdio: ['ignore', 2, 2], shell: true });
   if (r.status !== 0) throw new Error('Installing Open View dependencies failed (npm ci --omit=dev).');
 }
 
