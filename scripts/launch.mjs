@@ -105,6 +105,10 @@ async function main() {
     const running = prev && alive(prev.pid);
     if (running) process.kill(prev.pid);
     fs.rmSync(stateFile, { force: true });
+    // Windows keeps the log locked for a moment after the kill.
+    for (let i = 0; i < 20; i++) {
+      try { fs.rmSync(stateFile.replace(/\.json$/, '.log'), { force: true }); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
+    }
     return say({ stopped: Boolean(running) });
   }
   const running = Boolean(prev && alive(prev.pid) && (await portOpen(prev.port, '127.0.0.1')));

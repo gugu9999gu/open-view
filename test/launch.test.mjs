@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const launcher = new URL('../scripts/launch.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
@@ -35,6 +36,10 @@ test('plugin launcher starts one Studio per project, reuses it, and stops it', a
     await new Promise((r) => setTimeout(r, 500));
     await assert.rejects(fetch(`http://127.0.0.1:${first.port}/`));
     assert.equal(run('--project', project, '--status').running, false);
+    // Stopping removes this project's state and log from the shared temp folder.
+    const key = crypto.createHash('sha1').update((await fs.realpath(project)).toLowerCase()).digest('hex').slice(0, 16);
+    const left = (await fs.readdir(path.join(os.tmpdir(), 'open-view')).catch(() => [])).filter((f) => f.startsWith(key));
+    assert.deepEqual(left, []);
   } finally {
     try { run('--project', project, '--stop'); } catch { /* already stopped */ }
     await fs.rm(project, { recursive: true, force: true });
