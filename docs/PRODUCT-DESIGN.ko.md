@@ -268,34 +268,25 @@ MVP 목표는 “예시 프로젝트에서 고객 저장 버튼 한 번을 실�
 ## 17. 저장소 구성과 실제 구현 상태
 
 ```text
-public/index.html                 # 외부 리소스 없는 조작형 UI 시안
-server.mjs                        # loopback 인증 + 실제 정적 graph API
+public/index.html                 # 외부 리소스 없는 조작형 UI
+server.mjs                        # loopback 인증 + 정적/라이브 API + 프록시 연결
 lib/scanner.mjs                   # TypeScript 5.8.3 AST 제한 분석
+lib/design-scanner.mjs            # 디자인 소스 스캔 및 중복 판별
 examples/demo-project/            # 명시적인 샘플 프로젝트
- test/scanner.test.mjs            # 기본 6개 Node 테스트
-scripts/check-ui.py               # 브라우저 렌더링 + 별도 HTTP 검증
- docs/ui-test-results.json        # 실제 실행한 15개 검증 결과와 제한
- docs/PRODUCT-DESIGN.ko.md         # 이 설계서
- docs/IMPLEMENTATION-STATUS.md     # 구현/미구현 경계와 실행 안내
- .leerness/                       # CLI로 생성된 프로젝트 운영 하네스
- AGENTS.md / CLAUDE.md            # leerness 생성 지침
+test/                             # Node 기본 테스트 스위트
+docs/PRODUCT-DESIGN.ko.md         # 이 설계서
+docs/IMPLEMENTATION-STATUS.md     # 구현/미구현 경계와 실행 안내
 ```
 
 정식 제품에서는 cli, analyzer, graph-core, browser-agent, node-agent, compiler-plugin, adapters, ui, test-fixtures 패키지로 나눈다. 현재 단일 HTML을 그대로 거대한 정식 UI 코드베이스로 확장하지 않는다.
 
-## 18. leerness 역할
-
-leerness는 대상 프로젝트의 실제 실행을 관측하는 엔진이 아니라 Open View 자체 개발의 작업 상태·검증·인수인계를 관리한다. 저장소 확인 시 버전 1.36.305를 고정했다. 한국어 minimal init을 수행하고 verify 성공을 확인했다. 원본 gugu9999gu/leerness 저장소는 수정하지 않는다.
-
-새 에이전트는 먼저 AGENTS.md와 관련 `.leerness/` 지침을 확인하고 handoff, 작업 등록, 테스트 근거, session close를 수행한다. UI 시안 승인과 제품 런타임 구현을 같은 완료 상태로 묶지 않는다. 설계 목표·실제 구현·테스트 evidence를 각각 관리한다. 승인·검수 결과를 임의 생성하지 않는다.
-
-## 19. 현재 검증과 남은 제한
+## 18. 현재 검증과 남은 제한
 
 로컬 Linux 환경에서 Node 기본 테스트 6개, UI/HTTP 검증 15개를 실행했다. UI는 Chromium에 HTML을 주입하여 실제 DOM·iframe 버튼·시나리오·검색·zoom·export를 검사했다. API 인증/Origin/Host/파일 접근은 실제 HTTP로 별도 검사했다. 컨테이너 브라우저의 navigation 정책 때문에 **브라우저가 서버에 직접 접속하는 전체 E2E는 수행하지 못했다**. 테스트 스크립트와 JSON 결과에 이 제한을 남겼다.
 
 Windows/macOS, 실제 사용자 프로젝트의 개발서버, Supabase/Firestore/Redis 실연결, OTel context propagation, HMR, 배포 차단은 아직 검증하지 않았다. 현재 프로토타입은 보안 감사 완료 제품이 아니므로 외부 네트워크에 공개하지 않는다.
 
-## 20. 공식 기술 근거
+## 19. 공식 기술 근거
 
 아래 링크는 설계의 외부 기술 근거다. 위의 제품 구성·UX·정책은 제안 설계이며 공식 도구가 기본 제공한다고 주장하지 않는다.
 

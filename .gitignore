@@ -4,31 +4,27 @@
 .env.*.local
 *.pem
 credentials.json
-.leerness/skill-publish.local.json
-.leerness/**/*.local.json
-.leerness/archive/
-.leerness/migration-report.md
-.leerness/cache/
+
+# Personal workflow harness & agent-local files (kept locally, excluded from OSS repo)
+.leerness/
 .leerness-backup/
-.leerness/credentials.local.json
-.leerness/incidents/
-.leerness/cache/agent-sessions/
-.leerness/cache/agent-runs/
+leerness.html
+AGENTS.md
+CLAUDE.md
+.claude/commands/
+.claude/skills/
+.agents/skills/
+.cursor/
+.github/copilot-instructions.md
+docs/promotion/
 
 # Open View local-only runtime and development outputs
 node_modules/
 .open-view/
 .env.*
-!.env.example
 *.log
 __pycache__/
 .DS_Store
-.leerness/**/*.lock/
-.leerness/**/*.tmp-*
-
-# Local design mockups can embed code from private target projects
-.leerness/previews/
-.leerness/previews.json
 
 # Local MCP config for developing this repo; a plugin root .mcp.json would load for every installer
 .mcp.json

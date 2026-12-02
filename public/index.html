@@ -411,6 +411,24 @@
     .ov-flow-chip:hover, .ov-flow-chip.is-chip-active { border-color: var(--accent); color: var(--accent); }
 
     .ov-hidden { display: none !important; }
+    .ds-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .ds-stat { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sidebar); }
+    .ds-stat small { display: block; font-size: 11px; color: var(--muted); }
+    .ds-stat b { font-size: 15px; font-weight: 700; color: var(--ink); }
+    .ds-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: max-content; gap: 10px; align-content: start; }
+    @media (max-width: 900px) { .ds-grid { grid-template-columns: 1fr; } .ds-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .ds-card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 10px; display: flex; flex-direction: column; gap: 6px; min-height: max-content; }
+    .ds-preview-wrap { background: #f8fafc; color: #0f172a; border: 1px solid var(--line); border-radius: 8px; height: 156px; overflow: hidden; position: relative; }
+    .ds-preview-wrap iframe { width: 145%; height: 224px; border: 0; transform: scale(0.68); transform-origin: top left; pointer-events: none; background: #ffffff; }
+    .ds-preview-static { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 12px; text-align: center; color: #475569; font-size: 11px; }
+    .ds-chip-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .ds-badge { font-size: 11px; font-weight: 600; border-radius: 5px; padding: 1px 7px; border: 1px solid var(--line); }
+    .ds-badge.is-shared { color: var(--success); border-color: var(--success); background: rgba(76, 195, 138, 0.12); }
+    .ds-badge.is-dup { color: var(--warning); border-color: var(--warning); background: rgba(229, 169, 60, 0.14); }
+    .ds-badge.is-unique { color: var(--sub); }
+    .ds-style-tag { font-size: 10px; font-family: var(--mono); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; color: var(--accent); }
+    .ds-compare-box { border: 1px solid var(--warning); border-radius: 10px; background: var(--sidebar); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .ds-compare-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   </style>
 </head>
 <body class="bg-bg text-ink">
@@ -684,6 +702,10 @@
             <span>미사용 코드</span>
             <span id="badge-unused" class="ov-pill tnum">0</span>
           </button>
+          <button data-tab="design" class="tab-btn py-2 text-xs font-medium border-b-2 flex items-center gap-1-5">
+            <span>디자인 소스</span>
+            <span id="badge-design" class="ov-pill tnum">0</span>
+          </button>
           <button data-tab="project" class="tab-btn py-2 text-xs font-medium border-b-2 flex items-center gap-1-5">
             <span>언어</span>
             <span id="badge-langs" class="ov-pill tnum">-</span>
@@ -876,6 +898,47 @@
               <div class="text-xs font-semibold">Open View로 연동할 수 있는 언어·스택</div>
               <div id="support-list" class="ov-stack-1"></div>
             </div>
+          </div>
+
+          <!-- TAB 8: Design Source Hub -->
+          <div id="panel-design" class="tab-panel ov-hidden ov-stack-2-5 ov-scroll overflow-y-auto flex-1 min-h-0">
+            <div class="p-2-5 rounded-lg border bg-sidebar text-xs text-sub flex items-center justify-between gap-2 flex-wrap">
+              <span>페이지별 실제 렌더링된 UI 요소 · 공통 vs 개별 중복 · 스타일 출처(Tailwind/CSS Module/Global CSS)</span>
+              <button id="ds-refresh-btn" class="ov-ctrl ov-ctrl-sm">현재 화면 다시 스캔</button>
+            </div>
+            <div id="ds-summary" class="ds-summary"></div>
+            <div class="p-2-5 rounded-lg border bg-sidebar ov-stack-1-5 text-xs">
+              <div class="flex items-center gap-1-5 flex-wrap">
+                <span class="text-muted text-11" style="min-width:52px;">재사용</span>
+                <button data-ds-reuse="all" class="ds-reuse-btn ov-ctrl ov-ctrl-sm">전체</button>
+                <button data-ds-reuse="duplicate" class="ds-reuse-btn ov-ctrl ov-ctrl-sm">중복 의심</button>
+                <button data-ds-reuse="shared" class="ds-reuse-btn ov-ctrl ov-ctrl-sm">공통 컴포넌트</button>
+                <button data-ds-reuse="unique" class="ds-reuse-btn ov-ctrl ov-ctrl-sm">단독 구현</button>
+              </div>
+              <div class="flex items-center gap-1-5 flex-wrap">
+                <span class="text-muted text-11" style="min-width:52px;">요소</span>
+                <button data-ds-kind="all" class="ds-kind-btn ov-ctrl ov-ctrl-sm">전체</button>
+                <button data-ds-kind="calendar" class="ds-kind-btn ov-ctrl ov-ctrl-sm">캘린더</button>
+                <button data-ds-kind="card" class="ds-kind-btn ov-ctrl ov-ctrl-sm">카드</button>
+                <button data-ds-kind="filter" class="ds-kind-btn ov-ctrl ov-ctrl-sm">필터·폼</button>
+                <button data-ds-kind="table" class="ds-kind-btn ov-ctrl ov-ctrl-sm">테이블</button>
+                <button data-ds-kind="badge" class="ds-kind-btn ov-ctrl ov-ctrl-sm">배지</button>
+                <button data-ds-kind="modal" class="ds-kind-btn ov-ctrl ov-ctrl-sm">모달</button>
+              </div>
+              <div class="flex items-center gap-1-5 flex-wrap">
+                <span class="text-muted text-11" style="min-width:52px;">스타일</span>
+                <button data-ds-style="all" class="ds-style-btn ov-ctrl ov-ctrl-sm">전체</button>
+                <button data-ds-style="Tailwind" class="ds-style-btn ov-ctrl ov-ctrl-sm">Tailwind</button>
+                <button data-ds-style="CSS Module" class="ds-style-btn ov-ctrl ov-ctrl-sm">CSS Module</button>
+                <button data-ds-style="Global CSS" class="ds-style-btn ov-ctrl ov-ctrl-sm">Global CSS</button>
+                <button data-ds-style="Inline" class="ds-style-btn ov-ctrl ov-ctrl-sm">Inline</button>
+                <input id="ds-search-input" class="ov-input" style="flex:1;min-width:160px;padding:4px 8px;font-size:11px;" placeholder="컴포넌트·파일·클래스 검색" />
+              </div>
+              <div id="ds-guard-note" class="text-11 text-muted"></div>
+            </div>
+            <div id="ds-compare-slot"></div>
+            <div id="ds-grid" class="ds-grid"></div>
+            <div id="ds-stylesheets" class="ov-stack-1"></div>
           </div>
 
           <!-- TAB 5: DB & Race Swimlane -->
@@ -1150,6 +1213,13 @@
       config: { project: "", projectName: "open-view", mode: "static", targetUrl: null, proxyUrl: null, proxyRunning: false, bridgeNonce: "" },
       graph: null,
       envData: { envFilesDetected: [], variables: [], dbConnections: [] },
+      designData: null,
+      dsReuseFilter: "all",
+      dsKindFilter: "all",
+      dsStyleFilter: "all",
+      dsSearch: "",
+      dsActiveHighlightId: null,
+      dsCompareItemId: null,
       traces: { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], observedEnvKeys: [] },
       sourceCache: new Map(),
 
@@ -1346,6 +1416,7 @@
       else if (tab === "env") renderEnvTab();
       else if (tab === "db") renderDbTab();
       else if (tab === "unused") renderUnusedTab();
+      else if (tab === "design") renderDesignTab();
       else if (tab === "project") renderProjectTab();
     }
 
@@ -2554,6 +2625,155 @@
         </div>`).join("");
     }
 
+    const DS_KIND_LABEL = { calendar: "캘린더", card: "카드", filter: "필터·폼", table: "테이블", badge: "배지", modal: "모달" };
+    function buildDesignSrcdoc(rawHtml) {
+      const safe = String(rawHtml || "");
+      return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>html,body{margin:0;padding:10px;background:#ffffff;color:#0f172a;font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif;overflow:hidden;}</style></head><body>${safe}</body></html>`;
+    }
+
+    function renderDesignTab() {
+      const D = state.designData;
+      const items = D?.items || [];
+      const sum = D?.summary || { total: 0, shared: 0, duplicates: 0, unique: 0, liveCaptured: 0, stylingStack: {} };
+      $("badge-design").textContent = String(items.length);
+
+      const stacks = [];
+      if (sum.stylingStack?.tailwind) stacks.push("Tailwind");
+      if (sum.stylingStack?.cssModules) stacks.push("CSS Module");
+      if (sum.stylingStack?.globalCss) stacks.push("Global CSS");
+      if (sum.stylingStack?.inline) stacks.push("Inline");
+
+      $("ds-summary").innerHTML = [
+        `<div class="ds-stat"><small>전체 UI 요소 (실시간 ${sum.liveCaptured || 0})</small><b class="tnum">${sum.total || 0}</b></div>`,
+        `<div class="ds-stat"><small>공통 컴포넌트 · 래퍼</small><b class="tnum" style="color:var(--success);">${sum.shared || 0}</b></div>`,
+        `<div class="ds-stat"><small>중복 구현 의심</small><b class="tnum" style="color:${sum.duplicates ? "var(--warning)" : "var(--ink)"};">${sum.duplicates || 0}</b></div>`,
+        `<div class="ds-stat"><small>감지된 스타일 스택</small><b style="font-size:12px;">${escapeHtml(stacks.join(" · ") || "분석 대기")}</b></div>`,
+      ].join("");
+
+      $("ds-guard-note").textContent = sum.guardNote || "";
+
+      document.querySelectorAll(".ds-reuse-btn").forEach((b) => {
+        const on = b.dataset.dsReuse === state.dsReuseFilter;
+        b.style.borderColor = on ? "var(--accent)" : "";
+        b.style.color = on ? "var(--accent)" : "";
+      });
+      document.querySelectorAll(".ds-kind-btn").forEach((b) => {
+        const on = b.dataset.dsKind === state.dsKindFilter;
+        b.style.borderColor = on ? "var(--accent)" : "";
+        b.style.color = on ? "var(--accent)" : "";
+      });
+      document.querySelectorAll(".ds-style-btn").forEach((b) => {
+        const on = b.dataset.dsStyle === state.dsStyleFilter;
+        b.style.borderColor = on ? "var(--accent)" : "";
+        b.style.color = on ? "var(--accent)" : "";
+      });
+
+      const q = state.dsSearch.trim().toLowerCase();
+      const filtered = items.filter((it) => {
+        if (state.dsReuseFilter !== "all") {
+          if (state.dsReuseFilter === "shared" && it.reuseStatus !== "shared" && it.reuseStatus !== "shared-wrapper") return false;
+          else if (state.dsReuseFilter !== "shared" && it.reuseStatus !== state.dsReuseFilter) return false;
+        }
+        if (state.dsKindFilter !== "all" && it.kind !== state.dsKindFilter) return false;
+        if (state.dsStyleFilter !== "all" && !(it.styleTags || []).includes(state.dsStyleFilter)) return false;
+        if (q) {
+          const hay = [it.name, it.file, it.styleDetail, ...(it.pages || []), ...(it.styleTags || [])].join(" ").toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      // Side-by-side duplicate comparison panel
+      const cmpSlot = $("ds-compare-slot");
+      const cmpItem = state.dsCompareItemId ? items.find((x) => x.id === state.dsCompareItemId) : null;
+      const cmpPair = cmpItem?.pairId ? items.find((x) => x.id === cmpItem.pairId) : null;
+      if (cmpItem && cmpPair) {
+        const renderCol = (el) => `<div class="p-2 rounded border bg-card ov-stack-1-5 text-xs">
+            <div class="flex items-center justify-between gap-2"><span class="font-semibold">${escapeHtml(el.name)}</span><span class="ds-style-tag">${escapeHtml((el.styleTags || []).join(" + "))}</span></div>
+            <div class="ds-preview-wrap">${el.previewHtml ? `<iframe sandbox="" srcdoc="${escapeHtml(buildDesignSrcdoc(el.previewHtml))}"></iframe>` : `<div class="ds-preview-static"><b>${escapeHtml(el.name)}</b><span>실시간 프록시 방문 시 화면 그대로 캡처됨</span></div>`}</div>
+            <div class="font-mono text-11 text-sub">${escapeHtml(el.file)}:${normalizeSafeInt(el.line, 1)}</div>
+            <div class="text-11 text-muted">${escapeHtml(el.styleDetail || "")}</div>
+            <div class="text-11 text-muted">페이지: ${escapeHtml((el.pages || []).join(", ") || "-")}</div>
+          </div>`;
+        cmpSlot.innerHTML = `<div class="ds-compare-box text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold" style="color:var(--warning);">나란히 비교 · 구조/시각 유사도 ${cmpItem.similarity || 80}%</span>
+            <button id="ds-compare-close" class="ov-ctrl ov-ctrl-sm">닫기</button>
+          </div>
+          <div class="ds-compare-cols">${renderCol(cmpItem)}${renderCol(cmpPair)}</div>
+          <div class="text-11 text-sub">${escapeHtml(cmpItem.comparisonHint || "")} 공통 컴포넌트로 추출하면 스타일/동작 불일치를 줄일 수 있어요.</div>
+        </div>`;
+        $("ds-compare-close")?.addEventListener("click", () => { state.dsCompareItemId = null; renderDesignTab(); });
+      } else {
+        cmpSlot.innerHTML = "";
+      }
+
+      $("ds-grid").innerHTML = filtered.length
+        ? filtered.map((it) => {
+            const clsBadge = it.reuseStatus === "duplicate" ? "is-dup" : (it.reuseStatus === "shared" || it.reuseStatus === "shared-wrapper") ? "is-shared" : "is-unique";
+            const preview = it.previewHtml
+              ? `<iframe sandbox="" srcdoc="${escapeHtml(buildDesignSrcdoc(it.previewHtml))}"></iframe>`
+              : `<div class="ds-preview-static"><b style="color:#0f172a;">${escapeHtml(it.name)}</b><span>${escapeHtml(DS_KIND_LABEL[it.kind] || it.kind)} · 좌측 프리뷰 방문 시 실제 모습 캡처</span></div>`;
+            const styleChips = (it.styleTags || []).map((t) => `<span class="ds-style-tag">${escapeHtml(t)}</span>`).join("");
+            const isHl = state.dsActiveHighlightId === it.id;
+            return `<article class="ds-card text-xs">
+              <div class="ds-preview-wrap">${preview}</div>
+              <div class="flex items-center justify-between gap-1-5 flex-wrap">
+                <span class="font-semibold truncate">${escapeHtml(it.name)}</span>
+                <span class="ov-pill text-10">${escapeHtml(DS_KIND_LABEL[it.kind] || it.kind)}</span>
+              </div>
+              <div class="ds-chip-row">
+                <span class="ds-badge ${clsBadge}">${escapeHtml(it.reuseLabel || "단독 구현")}</span>
+                ${styleChips}
+              </div>
+              <div class="font-mono text-11 text-sub truncate" title="${escapeHtml(it.styleDetail || "")}">${escapeHtml(it.file || "-")}:${normalizeSafeInt(it.line, 1)}</div>
+              <div class="text-11 text-muted truncate">스타일: ${escapeHtml(it.styleDetail || "-")}</div>
+              <div class="text-11 text-muted truncate">페이지: ${escapeHtml((it.pages || []).join(", ") || "정적 스캔")}</div>
+              <div class="flex items-center gap-1-5 mt-1">
+                <button class="ov-ctrl ov-ctrl-sm flex-1" data-ds-hl="${escapeHtml(it.id)}" style="${isHl ? "border-color:var(--warning);color:var(--warning);" : ""}">${isHl ? "강조 해제" : "화면 강조"}</button>
+                ${it.pairId ? `<button class="ov-ctrl ov-ctrl-sm flex-1" data-ds-cmp="${escapeHtml(it.id)}">나란히 비교</button>` : ""}
+                <button class="ov-ctrl ov-ctrl-sm flex-1" data-ds-src="${escapeHtml(it.file || "")}" data-ds-line="${normalizeSafeInt(it.line, 1)}">소스 보기</button>
+              </div>
+            </article>`;
+          }).join("")
+        : `<div class="p-4 text-xs text-muted text-center" style="grid-column:1/-1;">${D ? "조건에 맞는 디자인 요소가 없어요." : "프로젝트 스캔 중이거나 실시간 스냅샷을 수집 중이에요."}</div>`;
+
+      $("ds-grid").querySelectorAll("[data-ds-hl]").forEach((b) => b.addEventListener("click", () => {
+        const item = items.find((x) => x.id === b.dataset.dsHl);
+        if (!item) return;
+        if (state.dsActiveHighlightId === item.id) {
+          state.dsActiveHighlightId = null;
+          postToProxyFrames("ds:clear-highlight", {});
+          renderDesignTab();
+          return;
+        }
+        state.dsActiveHighlightId = item.id;
+        postToProxyFrames("ds:highlight", { target: { dsId: item.dsId || null, ovSrc: item.file ? `${item.file}:${item.line}` : null } });
+        renderDesignTab();
+      }));
+
+      $("ds-grid").querySelectorAll("[data-ds-cmp]").forEach((b) => b.addEventListener("click", () => {
+        state.dsCompareItemId = b.dataset.dsCmp;
+        renderDesignTab();
+      }));
+
+      $("ds-grid").querySelectorAll("[data-ds-src]").forEach((b) => b.addEventListener("click", () => {
+        const f = b.dataset.dsSrc;
+        if (!f || f.includes("(런타임 캡처)")) return;
+        openSourceFile(f, { lockedByUser: true, focusLine: Number(b.dataset.dsLine) || 1 });
+        setTab("source");
+      }));
+
+      const sheets = D?.stylesheets || [];
+      $("ds-stylesheets").innerHTML = sheets.length
+        ? `<div class="text-xs font-semibold pt-2">감지된 스타일시트 · CSS 파일 (${sheets.length})</div>` +
+          sheets.slice(0, 12).map((s) => `<div class="p-2 rounded border bg-card text-11 font-mono flex items-center justify-between gap-2">
+            <span class="truncate">${escapeHtml(s.path)}</span>
+            <span class="text-muted shrink-0">${escapeHtml(s.kind)} · ${s.lineCount || 0}줄 · 변수 ${s.varCount || 0}</span>
+          </div>`).join("")
+        : "";
+    }
+
     function renderEnvTab() {
       const vars = state.envData.variables || [];
       $("badge-env").textContent = String(vars.length);
@@ -2918,6 +3138,15 @@
       const isSecondaryFrame = Boolean(f2Win && e.source === f2Win);
 
       const type = String(e.data.type || "");
+      if (type === "design-snapshot") {
+        if (!isSecondaryFrame && e.data.payload && typeof e.data.payload === "object") {
+          apiJson("/api/design-snapshots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(e.data.payload) })
+            .then(() => apiJson("/api/design-sources"))
+            .then((ds) => { state.designData = ds; if (state.activeTab === "design") renderDesignTab(); else $("badge-design").textContent = String((ds.items || []).length); })
+            .catch(() => {});
+        }
+        return;
+      }
       const payload = sanitizeBridgePayload(e.data.payload);
       if (type === "bridge-ready") {
         state.bridgeReadyReceived = true;
@@ -3289,6 +3518,15 @@
 
     function bindChromeAndShortcuts() {
       document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+      $("ds-refresh-btn")?.addEventListener("click", async () => {
+        postToProxyFrames("ds:capture", {});
+        state.designData = await apiJson("/api/design-sources?refresh=1").catch(() => state.designData);
+        renderDesignTab();
+      });
+      document.querySelectorAll(".ds-reuse-btn").forEach((b) => b.addEventListener("click", () => { state.dsReuseFilter = b.dataset.dsReuse; renderDesignTab(); }));
+      document.querySelectorAll(".ds-kind-btn").forEach((b) => b.addEventListener("click", () => { state.dsKindFilter = b.dataset.dsKind; renderDesignTab(); }));
+      document.querySelectorAll(".ds-style-btn").forEach((b) => b.addEventListener("click", () => { state.dsStyleFilter = b.dataset.dsStyle; renderDesignTab(); }));
+      $("ds-search-input")?.addEventListener("input", (e) => { state.dsSearch = e.target.value; renderDesignTab(); });
       document.querySelectorAll(".filter-btn").forEach((b) => b.addEventListener("click", () => { state.logFilter = b.dataset.filter; renderLogsTab(); }));
       document.querySelectorAll(".ui-theme-btn").forEach((b) => b.addEventListener("click", () => { state.uiTheme = b.dataset.uiTheme; applyUiTheme(); }));
 
@@ -3466,35 +3704,19 @@
     }
 
     async function loadLiveData(forceScan = false) {
-      const [config, graph, envData, traces] = await Promise.all([
+      const [config, envData, traces] = await Promise.all([
         apiJson("/api/config"),
-        apiJson(`/api/graph${forceScan ? "?refresh=1" : ""}`),
         apiJson("/api/env"),
         apiJson("/api/traces"),
       ]);
       state.config = config;
-      state.graph = graph;
-      state.allNodeById = new Map((graph.nodes || []).map((n) => [n.id, n]));
       state.envData = envData;
       mergeTraceSnapshot(traces);
       state.sourceCache.clear();
-
-      const rootRoute = matchRouteNode(state.currentRoute);
-      if (!state.activeSourceFile && rootRoute?.path) {
-        state.activeSourceFile = rootRoute.path;
-        state.bpScope = rootRoute.path;
-      }
-
       updateModeChrome();
-      renderStaticLauncher();
-      renderSourceFileTabs();
-      if (state.activeSourceFile) await renderSourceCodeViewer();
-      renderSourceAccessBanner();
-      renderBlueprintBoard();
       renderEnvTab();
       renderDbTab();
       renderLogsTab();
-      renderUnusedTab();
       renderProjectTab();
 
       if (config.proxyRunning && config.proxyUrl) {
@@ -3504,6 +3726,34 @@
           frame.src = `${config.proxyUrl}${state.currentRoute === "/" ? "" : state.currentRoute}`;
         }
       }
+
+      const graphPromise = apiJson(`/api/graph${forceScan ? "?refresh=1" : ""}`).then(async (graph) => {
+        state.graph = graph;
+        state.allNodeById = new Map((graph.nodes || []).map((n) => [n.id, n]));
+        const rootRoute = matchRouteNode(state.currentRoute);
+        if (!state.activeSourceFile && rootRoute?.path) {
+          state.activeSourceFile = rootRoute.path;
+          state.bpScope = rootRoute.path;
+        }
+        renderStaticLauncher();
+        renderSourceFileTabs();
+        if (state.activeSourceFile) await renderSourceCodeViewer();
+        renderSourceAccessBanner();
+        renderBlueprintBoard();
+        renderUnusedTab();
+        renderProjectTab();
+      });
+
+      const designPromise = apiJson(`/api/design-sources${forceScan ? "?refresh=1" : ""}`)
+        .then((designData) => {
+          if (designData) {
+            state.designData = designData;
+            renderDesignTab();
+          }
+        })
+        .catch(() => null);
+
+      await Promise.all([graphPromise, designPromise]);
     }
 
     function updateLiveBadgesOnly() {
@@ -3571,6 +3821,8 @@
             else capPush(state.traces.runtimeIssues, msg.issue, 50);
           } else if (msg.kind === "runtime-issue-resolved" && msg.fingerprint) {
             state.traces.runtimeIssues = (state.traces.runtimeIssues || []).filter((i) => i.fingerprint !== msg.fingerprint);
+          } else if (msg.kind === "design-snapshot") {
+            apiJson("/api/design-sources").then((ds) => { state.designData = ds; if (state.activeTab === "design") renderDesignTab(); else $("badge-design").textContent = String((ds.items || []).length); }).catch(() => {});
           }
           scheduleSseRender();
         } catch (_) {}
