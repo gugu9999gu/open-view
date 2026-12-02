@@ -62,7 +62,10 @@
     table { border-collapse: collapse; }
     svg.ov-ico { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
 
-    .ov-shell { max-width: 1680px; margin: 0 auto; padding: 12px 16px 20px; }
+    .ov-shell { width: 100%; max-width: none; margin: 0; padding: 12px 16px; box-sizing: border-box;
+                height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    .ov-shell > * { flex: 0 0 auto; min-width: 0; }
+    #bp-ref-inspector { max-height: 45%; overflow: auto; overscroll-behavior: contain; }
     .ov-stack-3 > :not(.ov-hidden) ~ :not(.ov-hidden) { margin-top: 12px; }
     .ov-stack-2 > :not(.ov-hidden) ~ :not(.ov-hidden) { margin-top: 8px; }
     .ov-stack-1-5 > :not(.ov-hidden) ~ :not(.ov-hidden) { margin-top: 6px; }
@@ -239,6 +242,24 @@
       #split-resizer:hover::after { background: var(--accent); }
       #right-pane { flex: 0 0 auto; min-width: 320px; }
     }
+    @media (min-width: 960px) and (min-height: 521px) {
+      html, body { height: 100%; overflow: hidden; }
+      #split-workspace { flex: 1 1 0%; min-height: 0; height: auto; }
+      #left-pane, #right-pane { min-height: 0; }
+      #right-pane { display: flex; flex-direction: column; }
+      #right-pane-body { flex: 1 1 0%; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+      #live-proxy-wrap, #live-static-launcher { flex: 1 1 0%; min-height: 0; }
+      #bp-viewport { flex: 1 1 0%; min-height: 0; height: auto; }
+      #workspace-height-resizer, #bp-height-resizer { display: none; }
+    }
+    @media (min-width: 960px) and (max-height: 520px) {
+      #split-workspace { height: 760px; }
+    }
+    @media (max-width: 959px), (max-height: 520px) {
+      html, body { height: auto; overflow: auto; }
+      .ov-shell { height: auto; min-height: 100vh; min-height: 100dvh; display: block; overflow: visible; }
+      #split-workspace { flex: none; }
+    }
     @media (max-width: 959px) {
       #split-workspace { display: flex; flex-direction: column; gap: 12px; height: auto !important; }
       #split-resizer, #workspace-height-resizer { display: none; }
@@ -390,6 +411,9 @@
     .bp-cat-fn { border-left-color: #60a5fa; }
     .bp-cat-api { border-left-color: #e5a93c; }
     .bp-cat-db { border-left-color: #a78bfa; }
+    .bp-cat-dom { border-left-color: #f472b6; }
+    .bp-cat-dom .ov-pill { color: #f472b6; border-color: rgba(244, 114, 182, 0.55); }
+    .bp-node.bp-node-dom:not(.is-selected) .bp-code-wrap { display: none; }
     .bp-pin-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 4px 8px; font-size: 11px; font-family: ui-monospace, monospace; border-bottom: 1px solid var(--line); background: var(--sidebar); }
     @keyframes ovDash { to { stroke-dashoffset: -18; } }
     .bp-wire-glow { stroke-dasharray: 7 5; animation: ovDash 0.7s linear infinite; }
@@ -501,7 +525,7 @@
     </header>
 
     <!-- Main Resizable Split Workspace -->
-    <div id="split-workspace" style="height: 760px;">
+    <div id="split-workspace">
 
       <!-- LEFT PANE -->
       <section id="left-pane" class="bg-card border rounded-xl overflow-hidden flex flex-col min-h-0 relative">
@@ -516,6 +540,7 @@
           </div>
 
           <div class="flex items-center gap-1-5 shrink-0 relative">
+            <button id="open-auth-tab-btn" class="ov-ctrl ov-hidden" title="OAuth(Google 등)는 iframe에서 차단됩니다. 새 탭에서 로그인하면 복귀 시 자동 반영됩니다. (제공자 콘솔에 redirect URL을 http://localhost:<프록시포트>/... 로 등록하세요)">새 탭에서 로그인 ↗</button>
             <button id="toggle-hover-btn" class="ov-ctrl is-on">
               <span id="hover-dot" class="ov-dot is-ok"></span>
               <span id="hover-label">검사 ON</span>
@@ -712,7 +737,7 @@
           </button>
         </div>
 
-        <div class="p-3 ov-stack-2 flex-1 flex flex-col min-h-0">
+        <div id="right-pane-body" class="p-3 ov-stack-2 flex-1 flex flex-col min-h-0">
           <div id="ov-onboarding-card" class="p-2-5 rounded-lg border bg-sidebar ov-stack-1-5 text-xs">
             <div class="flex items-center justify-between gap-2">
               <span class="font-semibold text-ink">빠른 사용 안내</span>
@@ -777,6 +802,7 @@
                 <button id="bp-toggle-refs" class="ov-ctrl ov-ctrl-sm is-on">참조 ON</button>
                 <button id="bp-toggle-focus" class="ov-ctrl ov-ctrl-sm is-on">강조 ON</button>
                 <button id="bp-toggle-code-expand" class="ov-ctrl ov-ctrl-sm">코드 펼침 OFF</button>
+                <button id="bp-toggle-dom" class="ov-ctrl ov-ctrl-sm is-on">DOM 노드 ON</button>
                 <input id="bp-filter-input" class="ov-input font-mono" style="width:124px;padding:3px 7px;font-size:11px;" placeholder="노드·파일 필터" />
               </div>
               <div class="flex items-center gap-1 flex-wrap font-mono">
@@ -801,18 +827,19 @@
                 <span><span class="ov-dot inline-block" style="background:#60a5fa;"></span> Fn</span>
                 <span><span class="ov-dot inline-block" style="background:#e5a93c;"></span> API</span>
                 <span><span class="ov-dot inline-block" style="background:#a78bfa;"></span> DB</span>
+                <span><span class="ov-dot inline-block" style="background:#f472b6;"></span> DOM</span>
                 <span id="flowmap-badge" class="ov-pill tnum">0 NODES</span>
               </div>
             </div>
 
             <div id="bp-viewport" class="bp-viewport border flex-1">
               <div id="bp-world" class="bp-world">
-                <svg id="bp-edges-svg" width="2200" height="960" style="position:absolute;left:0;top:0;z-index:2;overflow:visible;pointer-events:none;"></svg>
+                <svg id="bp-edges-svg" width="2600" height="960" style="position:absolute;left:0;top:0;z-index:2;overflow:visible;pointer-events:none;"></svg>
                 <div id="bp-nodes-layer" style="position:relative;z-index:5;"></div>
-                <svg id="bp-labels-svg" width="2200" height="960" style="position:absolute;left:0;top:0;z-index:25;overflow:visible;pointer-events:none;"></svg>
+                <svg id="bp-labels-svg" width="2600" height="960" style="position:absolute;left:0;top:0;z-index:25;overflow:visible;pointer-events:none;"></svg>
               </div>
               <div class="absolute right-2-5 top-2 z-20 px-2 py-0-5 rounded border bg-card-95 text-10 font-mono text-muted pointer-events-none">
-                드래그: 이동 · Ctrl+휠: 확대/축소 · Esc: 해제
+                드래그: 이동 · 휠: 확대/축소 · Esc: 해제
               </div>
               <div id="bp-replay-caption" class="ov-hidden absolute left-2-5 top-2 z-30 px-2 py-1 rounded border bg-card-95 text-11 font-mono pointer-events-none" aria-live="polite"></div>
               <div id="bp-ref-inspector" class="ov-hidden absolute left-2-5 right-2-5 bottom-2-5 z-30 p-2-5 rounded-xl border bg-card-95 shadow-xl text-xs"></div>
@@ -1150,7 +1177,138 @@
     }
 
     // UI elements whose execution path passes through a blueprint node (for highlighting them in the page).
+    // ov:dom-nodes:start
+    const DOM_ID_PREFIX = "ovdom:";
+    const DOM_CLASS_TOKEN_RE = /^[A-Za-z0-9_\-:.\/\[\]%#()]{1,64}$/;
+    const DOM_ACTION_TAGS = new Set(["button", "a", "input", "select", "textarea", "form"]);
+    const DOM_LANDMARK_TAGS = new Set(["section", "main", "nav", "header", "footer", "article", "aside", "ul", "table", "dialog"]);
+    function isDomNodeId(id) { return typeof id === "string" && id.startsWith(DOM_ID_PREFIX); }
+    function classTokensOf(className) {
+      if (className === null || className === undefined || typeof className === "object") return [];
+      return String(className).split(/\s+/).filter((t) => DOM_CLASS_TOKEN_RE.test(t)).slice(0, 4);
+    }
+    function domHandlersOf(item) { return Array.isArray(item?.handlers) ? item.handlers.filter((h) => h && typeof h === "object") : []; }
+    function isDomEligible(item) {
+      const tag = String(item.tag || "");
+      const handlers = domHandlersOf(item);
+      const hasInfo = Boolean(item.className) || Boolean(item.id) || handlers.length > 0 || Boolean(String(item.text || "").trim());
+      if (!hasInfo) return false;
+      if (/^[a-z]/.test(tag)) return true;
+      return /^[A-Z]/.test(tag) && handlers.length > 0;
+    }
+    function domScore(item) {
+      const tag = String(item.tag || "");
+      let s = 0;
+      if (domHandlersOf(item).length) s += 100;
+      if (item.id) s += 40;
+      if (DOM_ACTION_TAGS.has(tag)) s += 30;
+      if (String(item.text || "").trim()) s += 15;
+      if (DOM_LANDMARK_TAGS.has(tag)) s += 10;
+      if (item.className) s += 5;
+      return s;
+    }
+    function domHandlerProp(h) {
+      const ev = String(h?.event || h?.prop || "").replace(/[^A-Za-z]/g, "");
+      if (!ev) return "onX";
+      return /^on[A-Z]/.test(ev) ? ev : "on" + ev[0].toUpperCase() + ev.slice(1);
+    }
+    function collectDomNodes(scopeFileKeys, cap = 24) {
+      const out = new Map();
+      state.bpDomNodes = out;
+      const ui = state.graph && state.graph.uiElements;
+      if (!ui || typeof ui !== "object") return [];
+      const files = [...new Set((Array.isArray(scopeFileKeys) ? scopeFileKeys : []).filter((fk) => typeof fk === "string" && Array.isArray(ui[fk])))];
+      const forced = typeof state.bpForcedDomKey === "string" ? state.bpForcedDomKey : null;
+      const cands = [];
+      const scan = (fk, onlyLine) => {
+        const seen = new Map();
+        const perLine = new Map();
+        for (const item of ui[fk]) {
+          if (!item || typeof item !== "object") continue;
+          const line = Number.isInteger(item.line) && item.line > 0 ? item.line : 1;
+          const k = perLine.get(line) || 0;
+          perLine.set(line, k + 1);
+          const isForced = forced === `${fk}:${line}`;
+          if (onlyLine !== undefined && (line !== onlyLine || !isForced)) continue;
+          if (!isForced && !isDomEligible(item)) continue;
+          const c = { fk, item, line, k, score: domScore(item), forced: isForced, dupCount: 1, lines: new Set([line]) };
+          if (!item.id && !domHandlersOf(item).length) {
+            const key = `${item.tag}|${item.className || ""}|${String(item.text || "").trim()}`;
+            const prev = seen.get(key);
+            if (prev) {
+              prev.dupCount += 1;
+              prev.lines.add(line);
+              if (isForced && !prev.forced) { prev.line = line; prev.item = item; prev.k = k; prev.forced = true; }
+              continue;
+            }
+            seen.set(key, c);
+          }
+          cands.push(c);
+          if (onlyLine !== undefined) break;
+        }
+      };
+      for (const fk of files) scan(fk);
+      if (forced) {
+        const i = forced.lastIndexOf(":");
+        const ffk = i > 0 ? forced.slice(0, i) : "";
+        const fl = Number(forced.slice(i + 1));
+        if (ffk && !files.includes(ffk) && Array.isArray(ui[ffk]) && Number.isInteger(fl)) scan(ffk, fl);
+      }
+      const limit = Math.max(0, Number(cap) || 0);
+      const ranked = cands.filter((c) => !c.forced).sort((a, b) => b.score - a.score || a.line - b.line).slice(0, limit);
+      const picked = cands.filter((c) => c.forced).concat(ranked)
+        .sort((a, b) => a.line - b.line || a.k - b.k || (a.fk < b.fk ? -1 : a.fk > b.fk ? 1 : 0));
+      return picked.map((c, row) => {
+        const { fk, item, line } = c;
+        const tag = String(item.tag || "div").replace(/[<>\s]/g, "").slice(0, 40) || "div";
+        const classTokens = classTokensOf(item.className);
+        const text = String(item.text || "").trim();
+        const label = item.id ? `#${item.id}` : text ? text.slice(0, 24) : classTokens.length ? "." + classTokens.slice(0, 3).join(".") : "";
+        const title = (label ? `<${tag}> ${label}` : `<${tag}>`) + (c.dupCount > 1 ? ` ×${c.dupCount}` : "");
+        const attrs = [];
+        if (item.id) attrs.push(`id="${String(item.id).slice(0, 40)}"`);
+        if (item.className) attrs.push(`className="${String(item.className).slice(0, 60)}"`);
+        for (const h of domHandlersOf(item).slice(0, 3)) attrs.push(`${domHandlerProp(h)}={${String(h.targetName || "fn").slice(0, 30)}}`);
+        const code = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>`;
+        const id = `${DOM_ID_PREFIX}${fk}:${line}:${c.k}`;
+        const bpNode = { id, col: 1, y: 28 + row * 104, cat: "dom", title, fileKey: fk, line, badge: "DOM", unused: false, summary: String(item.className || "").slice(0, 60) || String(item.role || ""), code, isDom: true };
+        const rec = { id, fileKey: fk, line, lines: [...(c.lines || [line])].sort((a, b) => a - b), item, tag, classTokens, title, dupCount: c.dupCount, bpNode };
+        out.set(id, rec);
+        return rec;
+      });
+    }
+    function matchDomNodeForHover(payload, meta) {
+      const p = payload && typeof payload === "object" ? payload : {};
+      const recs = state.bpDomNodes instanceof Map ? [...state.bpDomNodes.values()] : [];
+      if (!recs.length) return null;
+      const tag = String(p.tag || "").replace(/[<>]/g, "").toLowerCase();
+      const sameTag = (r) => String(r.item?.tag || "").toLowerCase() === tag;
+      const fk = typeof meta?.fileKey === "string" ? meta.fileKey : "";
+      const line = Number(meta?.line);
+      if (fk && Number.isFinite(line)) {
+        let hit = recs.filter((r) => r.fileKey === fk && (r.line === line || (Array.isArray(r.lines) && r.lines.includes(line))));
+        if (hit.length > 1) hit = hit.filter(sameTag).concat(hit);
+        if (hit[0]) return hit[0].id;
+      }
+      const eid = p.elementId || p.id;
+      if (eid) { const r = recs.find((x) => x.item?.id && String(x.item.id) === String(eid)); if (r) return r.id; }
+      const cls = new Set(String(p.className || "").split(/\s+/).filter(Boolean));
+      if (!tag || !cls.size) return null;
+      const r = recs.find((x) => sameTag(x) && x.classTokens.length && x.classTokens.every((t) => cls.has(t)));
+      return r ? r.id : null;
+    }
+    function toSyncTarget(fk, item) {
+      return {
+        ovSrc: `${fk}:${item.line}`, id: item.id || null, name: item.name || null, placeholder: item.placeholder || null,
+        tag: /^[a-z]/.test(String(item.tag || "")) ? item.tag : null,
+        classTokens: classTokensOf(item.className),
+        text: String(item.text || "").trim().slice(0, 40) || null,
+        handlerNames: domHandlersOf(item).map((h) => (typeof h.targetNodeId === "string" ? nodeOf(h.targetNodeId)?.label : null)).filter((l) => l && !ANON_FN.has(l)),
+      };
+    }
+    // ov:dom-nodes:end
     function elementsForNode(nodeId) {
+      if (isDomNodeId(nodeId)) { const r = state.bpDomNodes?.get(nodeId); return r ? [toSyncTarget(r.fileKey, r.item)] : []; }
       const node = nodeOf(nodeId);
       const out = [];
       for (const [fk, list] of Object.entries(state.graph?.uiElements || {})) {
@@ -1160,11 +1318,7 @@
             : buildExecPath({ fileKey: fk, line: item.line, tag: `<${item.tag}>`, summary: item.text, handlers: item.handlers || [] }, { forSync: true })
                 .some((s) => s.nodeIds.includes(nodeId));
           if (!hit) continue;
-          out.push({
-            ovSrc: `${fk}:${item.line}`, id: item.id || null, name: item.name || null, placeholder: item.placeholder || null,
-            tag: /^[a-z]/.test(item.tag) ? item.tag : null, text: String(item.text || "").trim().slice(0, 40) || null,
-            handlerNames: (item.handlers || []).map((h) => nodeOf(h.targetNodeId)?.label).filter((l) => l && !ANON_FN.has(l)),
-          });
+          out.push(toSyncTarget(fk, item));
         }
       }
       // Elements with their own handler or id are the precise matches; plain containers come last.
@@ -1226,6 +1380,12 @@
       currentRoute: "/",
       bridgeReadyReceived: false,
       bridgeWarnTimer: null,
+      proxyOrigin: "",
+      frameOrigins: new WeakMap(),
+      authTabPendingUntil: 0,
+      lastAuthReloadAt: 0,
+      proxyFallbackTried: false,
+      proxyOriginWarn: false,
 
       activeTab: "source",
       activeSourceFile: "",
@@ -1255,6 +1415,11 @@
       resolvedStacks: new Map(),
       hoverPinned: false,
       lastHoverMeta: null,
+      bpShowDom: (() => { try { const v = localStorage.getItem("ov_bp_show_dom"); return v !== "0" && v !== "false" && v !== '"0"'; } catch { return true; } })(),
+      bpDomNodes: new Map(),
+      bpHoveredDomId: null,
+      bpForcedDomKey: null,
+      bpColCount: 5,
 
       codeTheme: "vs-dark",
       autoScrollSource: true,
@@ -1298,16 +1463,102 @@
 
     const $ = (id) => document.getElementById(id);
 
+    const isLoopbackHost = (h) => h === "localhost" || h === "127.0.0.1";
+
+    function alignedProxyUrl(raw) {
+      try {
+        const u = new URL(raw);
+        if (isLoopbackHost(u.hostname) && isLoopbackHost(location.hostname)) u.hostname = location.hostname;
+        return u.origin;
+      } catch { return raw || ""; }
+    }
+
+    function isAllowedProxyOrigin(origin) {
+      const raw = state.config.proxyUrl;
+      if (!raw || !origin || origin === "null") return false;
+      try {
+        const a = new URL(origin), b = new URL(raw);
+        if (a.origin === b.origin) return true;
+        return isLoopbackHost(a.hostname) && isLoopbackHost(b.hostname)
+          && a.protocol === b.protocol && a.port === b.port;
+      } catch { return false; }
+    }
+
+    // config 로드 직후 proxyOrigin을 계산하는 단일 지점.
+    // 프록시 연결 식별자(proxyRunning/proxyUrl/bridgeNonce)가 같으면 선택된 origin·raw 폴백·경고·frameOrigins를 유지한다.
+    // 반환값: 연결 변경으로 상태를 초기화했으면 true.
+    function applyConfig(cfg) {
+      const prev = state.config;
+      const sameConn = Boolean(prev)
+        && Boolean(prev?.proxyRunning) === Boolean(cfg?.proxyRunning)
+        && (prev?.proxyUrl || "") === (cfg?.proxyUrl || "")
+        && (prev?.bridgeNonce || "") === (cfg?.bridgeNonce || "");
+      state.config = cfg;
+      if (sameConn && state.proxyOrigin) return false;
+      state.proxyOrigin = cfg?.proxyUrl ? alignedProxyUrl(cfg.proxyUrl) : "";
+      state.proxyFallbackTried = false;
+      state.proxyOriginWarn = false;
+      state.frameOrigins = new WeakMap();
+      return true;
+    }
+
+    function proxyFrameUrl(route) {
+      const r = typeof route === "string" && route.startsWith("/") ? route : "/";
+      return `${state.proxyOrigin}${r === "/" ? "" : r}`;
+    }
+
+    // 활성 프록시 프레임(기본 + 듀얼/로드된 보조)을 현재 proxyOrigin으로 재로드하는 단일 지점.
+    function loadActiveProxyFrames({ includeHiddenSecondary = false } = {}) {
+      if (!state.config.proxyRunning || !state.proxyOrigin) return;
+      const route = state.currentRoute && !String(state.currentRoute).includes("[") ? state.currentRoute : "/";
+      const r2 = state.secondaryRoute && !String(state.secondaryRoute).includes("[") ? state.secondaryRoute : route;
+      resetBridgeReadyTimer();
+      const f1 = $("live-proxy-frame");
+      if (f1) f1.src = proxyFrameUrl(route);
+      const f2 = $("live-proxy-frame-2");
+      if (f2 && (state.vpPreset === "dual" || (includeHiddenSecondary && f2.src && f2.src !== "about:blank"))) f2.src = proxyFrameUrl(r2);
+    }
+
+    function reloadProxyFrames(reason) {
+      const now = Date.now();
+      if (!state.config.proxyRunning || !state.proxyOrigin || now - state.lastAuthReloadAt < 1500) return;
+      state.lastAuthReloadAt = now;
+      loadActiveProxyFrames();
+      if (typeof updatePipeline === "function") updatePipeline(undefined, "로그인 상태 동기화: 프리뷰 새로고침");
+    }
+
+    function maybeReloadAfterAuthTab(reason) {
+      if (Date.now() < state.authTabPendingUntil) reloadProxyFrames(reason);
+    }
+    window.addEventListener("focus", () => maybeReloadAfterAuthTab("focus"));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") maybeReloadAfterAuthTab("visibility");
+    });
+
+    const studioDesktopMq = window.matchMedia("(min-width: 960px) and (min-height: 521px)");
+
     function applyStudioDims() {
-      $("split-workspace").style.height = `${state.dims.workspaceH}px`;
+      const desktop = studioDesktopMq.matches;
+      $("split-workspace").style.height = "";
+      $("bp-viewport").style.height = desktop ? "" : `${state.dims.bpH}px`;
+      $("bp-viewport").style.flex = desktop ? "" : "none";
       $("source-code-scroller").style.height = `${state.dims.sourceH}px`;
-      $("bp-viewport").style.height = `${state.dims.bpH}px`;
-      if (window.innerWidth >= 960) {
-        $("right-pane").style.width = `${state.dims.rightPct}%`;
-      }
-      $("panel-size-readout").textContent = `${state.dims.rightPct}% · ${state.dims.workspaceH}px`;
+      $("right-pane").style.width = window.innerWidth >= 960 ? `${state.dims.rightPct}%` : "";
+      $("panel-size-readout").textContent = `${state.dims.rightPct}%`;
       savePref("ov_studio_dims_v2", state.dims);
     }
+
+    let studioResizeRaf = 0;
+    function onStudioViewportChange() {
+      if (studioResizeRaf) return;
+      studioResizeRaf = requestAnimationFrame(() => {
+        studioResizeRaf = 0;
+        applyStudioDims();
+        if (state.config.proxyRunning) applyViewportLayout();
+      });
+    }
+    if (studioDesktopMq.addEventListener) studioDesktopMq.addEventListener("change", onStudioViewportChange);
+    window.addEventListener("resize", onStudioViewportChange);
 
     function applyUiTheme() {
       if (state.uiTheme === "light") document.documentElement.setAttribute("data-ui-theme", "light");
@@ -1411,6 +1662,7 @@
         b.style.color = active ? "var(--ink)" : "var(--sub)";
       });
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("ov-hidden", p.id !== `panel-${tab}`));
+      if (tab !== "flowmap") clearBpForcedTimer();
       if (tab === "flowmap") renderBlueprintBoard();
       else if (tab === "logs") renderLogsTab();
       else if (tab === "env") renderEnvTab();
@@ -1474,7 +1726,7 @@
 
         const f2 = $("live-proxy-frame-2");
         if (state.config.proxyRunning && state.config.proxyUrl && (!f2.src || f2.src === "about:blank")) {
-          f2.src = `${state.config.proxyUrl}${state.currentRoute === "/" ? "" : state.currentRoute}`;
+          f2.src = proxyFrameUrl(state.currentRoute);
         }
       } else {
         const availW = Math.max(200, stage.clientWidth - 28);
@@ -1496,6 +1748,7 @@
       const hasProxy = Boolean(state.config.proxyRunning);
       $("live-proxy-wrap").classList.toggle("ov-hidden", !hasProxy);
       $("live-static-launcher").classList.toggle("ov-hidden", hasProxy);
+      $("open-auth-tab-btn")?.classList.toggle("ov-hidden", !hasProxy);
 
       const dot = $("ov-mode-dot");
       const modeText = $("ov-mode-text");
@@ -1503,7 +1756,7 @@
         dot.className = "ov-dot is-ok";
         modeText.textContent = "LIVE PROXY";
         $("proxy-tag").textContent = "PROXY";
-        $("proxy-url").textContent = `${state.config.proxyUrl}${state.currentRoute === "/" ? "" : state.currentRoute}`;
+        $("proxy-url").textContent = proxyFrameUrl(state.currentRoute);
       } else {
         dot.className = "ov-dot is-accent";
         modeText.textContent = "STATIC AST";
@@ -1512,7 +1765,7 @@
       }
       $("ov-project-name").textContent = state.config.projectName || "project";
       $("ov-target-status").textContent = hasProxy
-        ? `연결됨: ${state.config.proxyUrl} → ${state.config.targetUrl}`
+        ? `연결됨: ${state.proxyOrigin} → ${state.config.targetUrl}${state.proxyOriginWarn ? " · ⚠ OAuth 세션이 공유되지 않을 수 있음" : ""}`
         : "미연결 (정적 AST 모드)";
 
       if (hasProxy) requestAnimationFrame(applyViewportLayout);
@@ -1573,10 +1826,10 @@
       }
       state.currentRoute = clean;
       if (state.config.proxyRunning && state.config.proxyUrl) {
-        $("proxy-url").textContent = `${state.config.proxyUrl}${clean === "/" ? "" : clean}`;
+        $("proxy-url").textContent = proxyFrameUrl(clean);
         if (state.vpPreset === "dual" && f2 && !clean.includes("[") && state.secondaryRoute !== clean) {
           state.secondaryRoute = clean;
-          f2.src = `${state.config.proxyUrl}${clean}`;
+          f2.src = proxyFrameUrl(clean);
         }
       }
 
@@ -1869,7 +2122,7 @@
     function syncPageHighlight(nodeId) {
       state.bpSyncedNodeId = nodeId;
       if (!nodeId) { sendBridgeControl("ov:clear-sync"); return; }
-      state.bpSyncLabel = nodeOf(nodeId)?.label || "";
+      state.bpSyncLabel = (isDomNodeId(nodeId) ? state.bpDomNodes?.get(nodeId)?.title : nodeOf(nodeId)?.label) || "";
       const targets = elementsForNode(nodeId);
       if (!targets.length) {
         sendBridgeControl("ov:clear-sync");
@@ -1912,18 +2165,41 @@
         }
       }
 
+      // DOM/JSX element candidates are chosen first so their handler targets can join the graph selection.
+      let domFiles = [];
+      let domCap = 0;
+      if (state.bpShowDom) {
+        if (state.bpScope !== "all") { domFiles = [state.bpScope]; domCap = 24; }
+        else {
+          const routeNode = matchRouteNode(state.currentRoute) || g.nodes.find((n) => n && n.kind === "route" && n.path && (n.route === state.currentRoute || n.label === state.currentRoute));
+          if (routeNode) { domFiles = [routeNode.path]; domCap = 12; }
+        }
+      }
+      const domRecs = state.bpShowDom ? collectDomNodes(domFiles, domCap) : [];
+      if (!state.bpShowDom) state.bpDomNodes = new Map();
+      const domHandlerTargets = [];
+      for (const r of domRecs) {
+        for (const h of domHandlersOf(r.item)) {
+          if (domHandlerTargets.length >= 8) break;
+          const tid = h.targetNodeId;
+          if (typeof tid === "string" && nodeMap.get(tid) && nodeMap.get(tid).kind !== "project" && !domHandlerTargets.includes(tid)) domHandlerTargets.push(tid);
+        }
+      }
       // Nodes on the element's execution path come first so the board always shows what the page is doing.
-      const ordered = new Set([...state.bpActiveNodeIds].filter((id) => nodeMap.get(id)?.kind !== "project").concat([...pickedIds]));
+      const ordered = new Set([...state.bpActiveNodeIds].filter((id) => !isDomNodeId(id) && nodeMap.get(id)?.kind !== "project").concat(domHandlerTargets, [...pickedIds]));
       const allSelected = [...ordered].map((id) => nodeMap.get(id)).filter(Boolean);
       const selectedNodes = allSelected.slice(0, 40);
       const selectedIdSet = new Set(selectedNodes.map((n) => n.id));
-      const cols = [[], [], [], [], []];
+      const hasDom = domRecs.length > 0;
+      state.bpColCount = hasDom ? 6 : 5;
+      const colShift = hasDom ? 1 : 0;
+      const cols = hasDom ? [[], [], [], [], [], []] : [[], [], [], [], []];
       for (const n of selectedNodes) {
         if (n.kind === "route") cols[0].push(n);
-        else if (n.kind === "state") cols[1].push(n);
-        else if (n.kind === "function" || n.kind === "file") cols[2].push(n);
-        else if (n.kind === "api") cols[3].push(n);
-        else cols[4].push(n);
+        else if (n.kind === "state") cols[1 + colShift].push(n);
+        else if (n.kind === "function" || n.kind === "file") cols[2 + colShift].push(n);
+        else if (n.kind === "api") cols[3 + colShift].push(n);
+        else cols[4 + colShift].push(n);
       }
 
       const bpNodes = [];
@@ -1946,18 +2222,122 @@
         const isExec = e.kind === "calls" || e.kind === "fetches-api" || e.kind === "queries-db" || e.kind.startsWith("handler:");
         bpEdges.push({ from: e.source, to: e.target, kind: isExec ? "exec" : "ref", label: e.kind });
       }
-      return { nodes: bpNodes, edges: bpEdges, totalAvailable: allSelected.length };
+      if (hasDom) {
+        const edgeSeen = new Set();
+        for (const r of domRecs) {
+          bpNodes.push(r.bpNode);
+          let owner = g.nodes.find((n) => n && n.kind === "route" && n.path === r.fileKey);
+          if (!owner) {
+            for (const n of g.nodes) {
+              if (!n || n.kind !== "function" || n.path !== r.fileKey || !((n.line || 0) <= r.line)) continue;
+              if (!owner || (n.line || 0) > (owner.line || 0)) owner = n;
+            }
+          }
+          if (owner && selectedIdSet.has(owner.id) && !edgeSeen.has(`${owner.id}>${r.id}`)) {
+            edgeSeen.add(`${owner.id}>${r.id}`);
+            bpEdges.push({ from: owner.id, to: r.id, kind: "ref", label: "renders" });
+          }
+          for (const h of domHandlersOf(r.item)) {
+            const tid = h.targetNodeId;
+            if (typeof tid !== "string" || !selectedIdSet.has(tid)) continue;
+            const key = `${r.id}>${tid}`;
+            if (edgeSeen.has(key)) continue;
+            edgeSeen.add(key);
+            bpEdges.push({ from: r.id, to: tid, kind: "exec", label: "handler:" + (h.event || h.prop || "on") });
+          }
+        }
+      }
+      return { nodes: bpNodes, edges: bpEdges, totalAvailable: allSelected.length + domRecs.length };
+    }
+
+    let bpForcedRenderAt = 0;
+    let bpForcedTimer = null;
+    function clearBpForcedTimer() {
+      if (bpForcedTimer) { clearTimeout(bpForcedTimer); bpForcedTimer = null; }
+    }
+    // 휠 통과: 인스펙터·명시적 통과 영역·스크롤 가능한 자식 위에서는 줌 대신 기본 스크롤을 허용
+    function bpWheelPassThrough(target, root) {
+      for (let el = target; el && el !== root; el = el.parentElement) {
+        if (el.id === "bp-ref-inspector" || el.hasAttribute?.("data-bp-wheel-pass")) return true;
+        const oy = getComputedStyle(el).overflowY;
+        if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 1) return true;
+      }
+      return false;
+    }
+    // 휠 줌 배율 계산: deltaMode 정규화, 핀치 감도, 단계 클램프, 미세 delta 누적(pendingScale) 후 0.35–1.65 클램프
+    function computeBpWheelZoom(e, vpHeight, currentScale, pendingScale) {
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 16; else if (e.deltaMode === 2) dy *= vpHeight;
+      const k = e.ctrlKey || e.metaKey ? 0.01 : 0.0015;
+      const factor = Math.min(1.25, Math.max(0.8, Math.exp(-dy * k)));
+      const base = pendingScale !== null && Math.abs(pendingScale - currentScale) <= 0.006 ? pendingScale : currentScale;
+      return Math.min(1.65, Math.max(0.35, base * factor));
+    }
+    function setBpHoveredDom(id) {
+      const next = id || null;
+      if (!next) clearBpForcedTimer();
+      if (state.bpHoveredDomId === next) return;
+      state.bpHoveredDomId = next;
+      document.querySelectorAll("#bp-nodes-layer .bp-node").forEach((el) => {
+        const bid = el.dataset.bpId;
+        if (!isDomNodeId(bid) || state.bpActiveNodeIds.has(bid)) return;
+        el.classList.toggle("is-active-ok", Boolean(next) && bid === next);
+      });
+    }
+    function ensureBpNodeVisible(id) {
+      const n = state.boardNodeById?.get(id);
+      const vp = $("bp-viewport");
+      if (!n || !vp) return;
+      const p = getNodeXY(n);
+      const s = state.bpScale;
+      const x = p.x * s + state.bpPanX, y = p.y * s + state.bpPanY;
+      const w = 360 * s, h = 90 * s, W = vp.clientWidth, H = vp.clientHeight;
+      if (x >= 0 && y >= 0 && x + w <= W && y + h <= H) return;
+      if (x < 0 || x + w > W) state.bpPanX = Math.round(W / 2 - (p.x + 180) * s);
+      if (y < 0 || y + h > H) state.bpPanY = Math.round(H / 2 - (p.y + 45) * s);
+      applyBpTransform();
+    }
+    // Preview hover → blueprint DOM node highlight. Never calls syncPageHighlight/sendBridgeControl (loop guard).
+    function updateBpDomHover(payload, meta, pinned) {
+      if (state.activeTab !== "flowmap" || !state.bpShowDom) { clearBpForcedTimer(); return; }
+      let id = matchDomNodeForHover(payload, meta);
+      if (id) clearBpForcedTimer();
+      const line = Number(meta?.line);
+      if (!id && typeof meta?.fileKey === "string" && Number.isInteger(line)) {
+        const list = state.graph?.uiElements?.[meta.fileKey];
+        const key = `${meta.fileKey}:${line}`;
+        if (Array.isArray(list) && list.some((it) => it && it.line === line) && state.bpForcedDomKey !== key) {
+          const now = Date.now();
+          const wait = 150 - (now - bpForcedRenderAt);
+          clearBpForcedTimer();
+          if (wait > 0 && !pinned) {
+            const last = { payload, meta, pinned };
+            bpForcedTimer = setTimeout(() => {
+              bpForcedTimer = null;
+              bpForcedRenderAt = 0;
+              updateBpDomHover(last.payload, last.meta, last.pinned);
+            }, wait);
+            return;
+          }
+          state.bpForcedDomKey = key;
+          bpForcedRenderAt = now;
+          renderBlueprintBoard();
+          id = matchDomNodeForHover(payload, meta);
+        }
+      }
+      setBpHoveredDom(id);
+      if (pinned && id) ensureBpNodeVisible(id);
     }
 
     function getNodeXY(n) {
-      const colWidths = [24, 414, 804, 1194, 1584];
-      const colIdx = state.bpDirection === "rtl" ? 4 - n.col : n.col;
+      const colWidths = [24, 414, 804, 1194, 1584, 1974];
+      const colIdx = state.bpDirection === "rtl" ? state.bpColCount - 1 - n.col : n.col;
       const off = state.bpNodeOffsets[n.id] || { dx: 0, dy: 0 };
       return { x: (colWidths[colIdx] || 24) + off.dx, y: n.y + off.dy };
     }
 
     function zoomBpAroundPoint(nextScale, px, py) {
-      const clamped = Math.max(0.35, Math.min(1.65, Math.round(nextScale * 100) / 100));
+      const clamped = Math.max(0.35, Math.min(1.65, Math.round(nextScale * 1000) / 1000));
       const worldX = (px - state.bpPanX) / state.bpScale;
       const worldY = (py - state.bpPanY) / state.bpScale;
       state.bpScale = clamped;
@@ -1997,10 +2377,10 @@
       layer.innerHTML = graph.nodes.map((n) => {
         const pos = getNodeXY(n);
         const sel = state.bpSelectedNodeId === n.id;
-        const active = state.bpActiveNodeIds.has(n.id);
+        const active = state.bpActiveNodeIds.has(n.id) || n.id === state.bpHoveredDomId;
         const filterMismatch = filterLower && !(n.title + " " + n.fileKey + " " + n.code).toLowerCase().includes(filterLower);
         const dim = filterMismatch || (state.bpFocusExec && state.bpActiveNodeIds.size > 0 && !active && !sel);
-        return `<div class="bp-node ${isCompactDefault && !sel ? "is-zoom-compact" : ""} ${active ? "is-active-ok" : ""} ${sel ? "is-selected" : ""} ${dim ? "is-dim" : ""}" data-bp-id="${escapeHtml(n.id)}" style="left:${pos.x}px;top:${pos.y}px;">
+        return `<div class="bp-node ${isCompactDefault && !sel ? "is-zoom-compact" : ""} ${active ? "is-active-ok" : ""} ${sel ? "is-selected" : ""} ${dim ? "is-dim" : ""} ${n.isDom ? "bp-node-dom" : ""}" data-bp-id="${escapeHtml(n.id)}" style="left:${pos.x}px;top:${pos.y}px;">
           <div class="bp-node-head bp-cat-${n.cat}" data-drag-node="${escapeHtml(n.id)}">
             ${stepNums.has(n.id) ? `<span class="bp-step-badge" title="실행 순서">${stepNums.get(n.id).join("·")}</span>` : ""}
             <span class="truncate">${escapeHtml(n.title)}</span>
@@ -2054,7 +2434,7 @@
           const onMove = (ev) => {
             if (Math.abs(ev.clientX - startX) > 3 || Math.abs(ev.clientY - startY) > 3) dragged = true;
             state.bpNodeOffsets[nid] = { dx: baseOff.dx + (ev.clientX - startX) / state.bpScale, dy: baseOff.dy + (ev.clientY - startY) / state.bpScale };
-            const el = layer.querySelector(`[data-bp-id="${CSS.escape(nid)}"]`);
+            const el = [...layer.querySelectorAll(".bp-node")].find((x) => x.dataset.bpId === nid);
             const node = graph.nodes.find((x) => x.id === nid);
             if (el && node) { const p = getNodeXY(node); el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; renderBlueprintEdges(graph); }
           };
@@ -2225,9 +2605,10 @@
     }
 
     function formatRefChip(nodeId, edgeLabel) {
-      const boardNode = state.boardNodeById.get(nodeId);
-      const rawNode = state.allNodeById.get(nodeId);
-      const title = boardNode?.title || rawNode?.label || nodeId.slice(0, 14);
+      const domRec = isDomNodeId(nodeId) ? state.bpDomNodes?.get(nodeId) : null;
+      const boardNode = state.boardNodeById?.get(nodeId) || domRec?.bpNode;
+      const rawNode = domRec ? null : state.allNodeById?.get(nodeId);
+      const title = boardNode?.title || rawNode?.label || String(nodeId || "").slice(0, 14);
       const fpath = boardNode?.fileKey || rawNode?.path || "";
       const line = boardNode?.line || rawNode?.line || 1;
       const loc = fpath ? `${fpath.split("/").pop()}:${line}` : "";
@@ -2240,7 +2621,7 @@
 
     function renderBpRefInspector(graph) {
       const box = $("bp-ref-inspector");
-      if (!state.bpSelectedNodeId) { box.classList.add("ov-hidden"); return; }
+      if (!state.bpSelectedNodeId || isDomNodeId(state.bpSelectedNodeId)) { box.classList.add("ov-hidden"); return; }
       const node = graph.nodes.find((n) => n.id === state.bpSelectedNodeId);
       if (!node) { box.classList.add("ov-hidden"); return; }
       const incoming = graph.edges.filter((e) => e.to === node.id);
@@ -2975,10 +3356,9 @@
       state.hoverPinned = false;
       $("hover-toast").classList.add("ov-hidden");
       $("toast-close-pin").classList.add("ov-hidden");
-      ["live-proxy-frame", "live-proxy-frame-2"].forEach((id) => {
-        const f = $(id);
-        if (f?.contentWindow && state.config.proxyUrl) f.contentWindow.postMessage({ type: "ov:clear-highlight", nonce: state.config.bridgeNonce }, state.config.proxyUrl);
-      });
+      sendBridgeControl("ov:clear-highlight");
+      clearBpForcedTimer();
+      setBpHoveredDom(null);
     }
 
     function normalizeHref(h) {
@@ -3075,9 +3455,15 @@
     function sendBridgeControl(type, extra = {}) {
       ["live-proxy-frame", "live-proxy-frame-2"].forEach((id) => {
         const f = $(id);
-        if (f?.contentWindow && state.config.proxyUrl) f.contentWindow.postMessage({ type, nonce: state.config.bridgeNonce, ...extra }, state.config.proxyUrl);
+        const win = f?.contentWindow;
+        if (!win || !state.config.proxyUrl) return;
+        const targetOrigin = state.frameOrigins.get(win) || state.proxyOrigin;
+        if (!targetOrigin || targetOrigin === "*") return;
+        win.postMessage({ type, nonce: state.config.bridgeNonce, ...extra }, targetOrigin);
       });
     }
+
+    function postToProxyFrames(type, extra = {}) { return sendBridgeControl(type, extra); }
 
     function resetBridgeReadyTimer() {
       clearTimeout(state.bridgeWarnTimer);
@@ -3085,7 +3471,20 @@
       $("ov-bridge-warn").classList.add("ov-hidden");
       if (!state.config.proxyRunning) return;
       state.bridgeWarnTimer = setTimeout(() => {
-        if (!state.bridgeReadyReceived && state.config.proxyRunning) $("ov-bridge-warn").classList.remove("ov-hidden");
+        if (state.bridgeReadyReceived || !state.config.proxyRunning) return;
+        let rawOrigin = "";
+        try { rawOrigin = new URL(state.config.proxyUrl).origin; } catch {}
+        if (!state.proxyFallbackTried && rawOrigin && state.proxyOrigin !== rawOrigin) {
+          state.proxyFallbackTried = true;
+          state.proxyOrigin = rawOrigin;
+          state.proxyOriginWarn = true;
+          updateModeChrome();
+          loadActiveProxyFrames();
+          return;
+        }
+        const warn = $("ov-bridge-warn");
+        warn.classList.remove("ov-hidden");
+        if (state.proxyOriginWarn) warn.title = "원본 프록시 주소로 재시도했습니다. OAuth 세션이 공유되지 않을 수 있음";
       }, 3500);
     }
 
@@ -3101,6 +3500,7 @@
       if (out.role !== undefined) out.role = clampS(String(out.role || "container"), 30) || "container";
       if (out.route !== undefined) out.route = clampS(String(out.route || "/"), 240);
       if (out.ovSrc !== undefined && out.ovSrc !== null) out.ovSrc = clampS(String(out.ovSrc), 240);
+      if (out.className !== undefined) out.className = typeof out.className === "string" ? out.className.slice(0, 240) : "";
       if (out.rect && typeof out.rect === "object") {
         const r = out.rect;
         out.rect = {
@@ -3130,14 +3530,20 @@
     }
 
     window.addEventListener("message", async (e) => {
-      if (!state.config.proxyUrl || e.origin !== state.config.proxyUrl) return;
+      if (!state.config.proxyUrl || !isAllowedProxyOrigin(e.origin)) return;
       if (!e.data || e.data.channel !== "open-view" || e.data.nonce !== state.config.bridgeNonce) return;
       const f1Win = $("live-proxy-frame")?.contentWindow;
       const f2Win = $("live-proxy-frame-2")?.contentWindow;
       if (e.source !== f1Win && e.source !== f2Win) return;
+      state.frameOrigins.set(e.source, e.origin);
       const isSecondaryFrame = Boolean(f2Win && e.source === f2Win);
 
       const type = String(e.data.type || "");
+      if (type === "auth-changed") {
+        const fromExternal = Boolean(e.data.payload && e.data.payload.fromExternal === true);
+        if (fromExternal || Date.now() < state.authTabPendingUntil) reloadProxyFrames("broadcast");
+        return;
+      }
       if (type === "design-snapshot") {
         if (!isSecondaryFrame && e.data.payload && typeof e.data.payload === "object") {
           apiJson("/api/design-snapshots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(e.data.payload) })
@@ -3157,13 +3563,16 @@
       }
       if (type === "key") {
         if (payload.key === "Escape") {
+          clearBpForcedTimer();
           if (state.hoverPinned) unpinHoverToast();
-          else if (state.bpSelectedNodeId) { state.bpSelectedNodeId = null; renderBlueprintBoard(); }
+          else if (state.bpHoveredDomId) setBpHoveredDom(null);
+          else if (state.bpSelectedNodeId) { state.bpSelectedNodeId = null; syncPageHighlight(null); renderBlueprintBoard(); }
           else if (state.resultPinned) clearResultPin();
         }
         return;
       }
-      if (type === "hover-leave") { if (!state.hoverPinned) $("hover-toast").classList.add("ov-hidden"); return; }
+      if (type === "hover-clear" && !state.hoverPinned) setBpHoveredDom(null);
+      if (type === "hover-leave") { if (!state.hoverPinned) { $("hover-toast").classList.add("ov-hidden"); setBpHoveredDom(null); } return; }
       if (type === "sync-highlight-result") {
         updatePipeline(undefined, payload.matched
           ? `블루프린트 ${state.bpSyncLabel} → 좌측 ${payload.matched}개 요소 강조${payload.estimated ? " (추정 포함)" : ""}`
@@ -3199,6 +3608,7 @@
         if (type === "pin-hover") state.hoverPinned = true;
         showHoverToast(meta, anchorRect);
         setExecPath(meta);
+        updateBpDomHover(payload, meta, type === "pin-hover");
         if (!state.resultPinned) updatePipeline("ui", `호버: ${meta.handler} (${payload.route || state.currentRoute})`);
         if (meta.fileKey && !state.resultPinned && !state.userLockedFile) await openSourceFile(meta.fileKey, { lockedByUser: false, focusLine: meta.line });
         else renderSourceAccessBanner();
@@ -3244,11 +3654,10 @@
     async function connectTargetProxy(targetUrl) {
       $("ov-target-status").textContent = "연결 중...";
       const res = await apiJson("/api/target", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ targetUrl }) });
-      state.config = res.config;
+      applyConfig(res.config);
       updateModeChrome();
       if (state.config.proxyRunning && state.config.proxyUrl) {
-        resetBridgeReadyTimer();
-        $("live-proxy-frame").src = `${state.config.proxyUrl}${state.currentRoute === "/" ? "" : state.currentRoute}`;
+        loadActiveProxyFrames({ includeHiddenSecondary: true });
         $("ov-target-popover").classList.add("ov-hidden");
       }
       renderBlueprintBoard();
@@ -3437,11 +3846,14 @@
     function initBlueprintControls() {
       $("bp-replay-btn").addEventListener("click", () => (state.bpReplayTimer ? stopBpReplay() : startBpReplay()));
       const vp = $("bp-viewport");
+      let bpWheelPendingScale = null;
       vp.addEventListener("wheel", (e) => {
-        if (!e.ctrlKey && !e.metaKey) return;
+        if (bpWheelPassThrough(e.target, vp)) return;
         e.preventDefault();
+        const next = computeBpWheelZoom(e, vp.clientHeight, state.bpScale, bpWheelPendingScale);
+        bpWheelPendingScale = next;
         const r = vp.getBoundingClientRect();
-        zoomBpAroundPoint(state.bpScale * (e.deltaY < 0 ? 1.12 : 0.89), e.clientX - r.left, e.clientY - r.top);
+        zoomBpAroundPoint(next, e.clientX - r.left, e.clientY - r.top);
       }, { passive: false });
 
       vp.addEventListener("mousedown", (e) => {
@@ -3478,6 +3890,20 @@
       $("bp-toggle-refs").addEventListener("click", () => { state.bpShowRefs = !state.bpShowRefs; $("bp-toggle-refs").textContent = state.bpShowRefs ? "참조 ON" : "참조 OFF"; renderBlueprintBoard(); });
       $("bp-toggle-focus").addEventListener("click", () => { state.bpFocusExec = !state.bpFocusExec; $("bp-toggle-focus").textContent = state.bpFocusExec ? "강조 ON" : "강조 OFF"; renderBlueprintBoard(); });
       $("bp-toggle-code-expand").addEventListener("click", () => { state.bpForceExpandCode = !state.bpForceExpandCode; $("bp-toggle-code-expand").textContent = state.bpForceExpandCode ? "코드 펼침 ON" : "코드 펼침 OFF"; renderBlueprintBoard(); });
+      const domToggleBtn = $("bp-toggle-dom");
+      const paintDomToggle = () => { domToggleBtn.textContent = state.bpShowDom ? "DOM 노드 ON" : "DOM 노드 OFF"; domToggleBtn.classList.toggle("is-on", state.bpShowDom); };
+      paintDomToggle();
+      domToggleBtn.addEventListener("click", () => {
+        state.bpShowDom = !state.bpShowDom;
+        paintDomToggle();
+        if (typeof savePref === "function") savePref("ov_bp_show_dom", state.bpShowDom ? "1" : "0");
+        if (!state.bpShowDom) {
+          state.bpHoveredDomId = null;
+          state.bpForcedDomKey = null;
+          if (isDomNodeId(state.bpSelectedNodeId)) { state.bpSelectedNodeId = null; syncPageHighlight(null); }
+        }
+        renderBlueprintBoard();
+      });
       $("bp-scope-select").addEventListener("change", (e) => { state.bpScope = e.target.value; state.bpSelectedNodeId = null; renderBlueprintBoard(); });
       $("bp-filter-input").addEventListener("input", (e) => { state.bpFilter = e.target.value; renderBlueprintBoard(); });
     }
@@ -3584,8 +4010,8 @@
         const r = opt?.value || "/";
         if (state.config.proxyRunning && state.config.proxyUrl && !r.includes("[")) {
           resetBridgeReadyTimer();
-          $("live-proxy-frame").src = `${state.config.proxyUrl}${r}`;
-          if (state.vpPreset === "dual") $("live-proxy-frame-2").src = `${state.config.proxyUrl}${r}`;
+          $("live-proxy-frame").src = proxyFrameUrl(r);
+          if (state.vpPreset === "dual") $("live-proxy-frame-2").src = proxyFrameUrl(r);
         }
         if (opt?.dataset.file) openSourceFile(opt.dataset.file, { lockedByUser: true, focusLine: null });
       });
@@ -3593,10 +4019,17 @@
       $("nav-refresh-btn").addEventListener("click", async () => {
         if (state.config.proxyRunning) {
           resetBridgeReadyTimer();
-          $("live-proxy-frame").src = $("live-proxy-frame").src;
+          $("live-proxy-frame").src = proxyFrameUrl(state.currentRoute && !state.currentRoute.includes("[") ? state.currentRoute : "/");
         } else {
           await loadLiveData(true);
         }
+      });
+
+      $("open-auth-tab-btn")?.addEventListener("click", () => {
+        if (!state.config.proxyRunning || !state.proxyOrigin) return;
+        const route = state.currentRoute?.startsWith("/") && !state.currentRoute.includes("[") ? state.currentRoute : "/";
+        window.open(state.proxyOrigin + route, "_blank", "noopener,noreferrer");
+        state.authTabPendingUntil = Date.now() + 10 * 60_000;
       });
 
       $("toggle-hover-btn").addEventListener("click", () => {
@@ -3696,8 +4129,10 @@
 
       window.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
+          clearBpForcedTimer();
           if (state.hoverPinned) unpinHoverToast();
-          else if (state.bpSelectedNodeId) { state.bpSelectedNodeId = null; renderBlueprintBoard(); }
+          else if (state.bpHoveredDomId) setBpHoveredDom(null);
+          else if (state.bpSelectedNodeId) { state.bpSelectedNodeId = null; syncPageHighlight(null); renderBlueprintBoard(); }
           else if (state.resultPinned) clearResultPin();
         }
       });
@@ -3709,7 +4144,7 @@
         apiJson("/api/env"),
         apiJson("/api/traces"),
       ]);
-      state.config = config;
+      const connChanged = applyConfig(config);
       state.envData = envData;
       mergeTraceSnapshot(traces);
       state.sourceCache.clear();
@@ -3721,10 +4156,7 @@
 
       if (config.proxyRunning && config.proxyUrl) {
         const frame = $("live-proxy-frame");
-        if (!frame.src || frame.src === "about:blank") {
-          resetBridgeReadyTimer();
-          frame.src = `${config.proxyUrl}${state.currentRoute === "/" ? "" : state.currentRoute}`;
-        }
+        if (connChanged || !frame.src || frame.src === "about:blank") loadActiveProxyFrames({ includeHiddenSecondary: connChanged });
       }
 
       const graphPromise = apiJson(`/api/graph${forceScan ? "?refresh=1" : ""}`).then(async (graph) => {
@@ -3796,6 +4228,9 @@
             state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], observedEnvKeys: [] };
           } else if (msg.kind === "event" && msg.event) {
             capPush(state.traces.events, msg.event, 500);
+            if ((msg.event?.kind === "bridge-ready" || msg.event?.type === "bridge-ready") && (msg.event?.standalone || msg.event?.channel === "BROWSER (STANDALONE)") && Date.now() < state.authTabPendingUntil) {
+              reloadProxyFrames("standalone-bridge-ready");
+            }
           } else if (msg.kind === "request-start" && msg.request) {
             capPush(state.traces.requests, msg.request, 200);
             if (msg.raceAlert) {

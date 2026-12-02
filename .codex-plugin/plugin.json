@@ -1,6 +1,6 @@
 {
   "name": "open-view",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Open View Studio for your web project: hover any element to see its source line, follow a click through handlers, API routes and real database transactions, and find unused code.",
   "author": { "name": "gugu9999gu", "url": "https://github.com/gugu9999gu" },
   "homepage": "https://github.com/gugu9999gu/open-view",
