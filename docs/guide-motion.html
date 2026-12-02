@@ -1,0 +1,1729 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>OPEN VIEW · v0.5.0 Usage Guide</title>
+<style>
+html,body{margin:0;background:#0d1016;color:#f1f5f9;font-family:"Pretendard","Malgun Gothic",sans-serif}
+#wrap{display:flex;flex-direction:column;align-items:center;padding:24px 0}
+canvas{display:block;background:#0d1016;outline:1px solid rgba(255,255,255,.10)}
+#bar{display:flex;gap:8px;align-items:center;margin-top:14px;width:1280px;flex-wrap:wrap}
+#bar button{background:#141922;color:#f1f5f9;border:1px solid rgba(255,255,255,.10);border-radius:6px;padding:6px 10px;cursor:pointer;font:inherit;font-size:13px}
+#bar button:hover{background:#1a202c}
+#bar input{flex:1;accent-color:#38bdf8}
+#time{font-family:Consolas,monospace;min-width:90px;color:#94a3b8}
+body.capture #wrap{padding:0}
+body.capture canvas{outline:none}
+body.capture #bar{display:none}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="stage" width="1280" height="720"></canvas>
+<div id="bar">
+<button id="play">❚❚</button>
+<input id="seek" type="range" min="0" max="42" step="0.01" value="0">
+<span id="time">0.00s</span>
+<span id="chapters"></span>
+</div>
+</div>
+<script>
+const W = 1280, H = 720, SAFE_X = 64, SAFE_W = 1152;
+const FONT_KR = '"Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif';
+const FONT_MONO = '"JetBrains Mono", "Consolas", monospace';
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+
+/* Graphite 팔레트 — 기능적 포인트 컬러만 사용 */
+const C = {
+  bg: '#0d1016', surface: '#141922', surfaceHi: '#1a202c',
+  hairline: 'rgba(255,255,255,0.10)', text: '#f1f5f9', sub: '#94a3b8',
+  active: '#38bdf8', ok: '#34d399', wait: '#fbbf24', danger: '#f87171'
+};
+
+function clamp(v, min, max) { return Math.min(max, Math.max(min, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function invLerp(a, b, v) { return a === b ? 0 : clamp((v - a) / (b - a), 0, 1); }
+function subProgress(localT, start, dur) { return clamp((localT - start) / dur, 0, 1); }
+function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+function easeOutExpo(t) { return t >= 1 ? 1 : 1 - Math.pow(2, -10 * t); }
+function easeInOutCubic(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+function easeOutBack(t) { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
+function cubicBezierPoint(p0, p1, p2, p3, t) {
+  const u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+  return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y };
+}
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+/* 매트 카드: 솔리드 서피스 + 1px 헤어라인. 호출부가 큰 shadowBlur를 넘겨도 4 이하의 중립 그림자로 억제 */
+function drawGlassCard(ctx, x, y, w, h, r, { bg = '#141922', border = 'rgba(255,255,255,0.10)', alpha = 1, shadowBlur = 0, shadowColor = 'rgba(0,0,0,0.35)' } = {}) {
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  const blur = clamp(Number(shadowBlur) || 0, 0, 4);
+  if (blur > 0) {
+    ctx.shadowBlur = blur;
+    ctx.shadowColor = 'rgba(0,0,0,0.35)'; // 유색 글로우 차단: 항상 중립 블랙
+    ctx.shadowOffsetY = 1;
+  }
+  drawRoundedRect(ctx, x, y, w, h, r);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.shadowColor = 'transparent';
+  drawRoundedRect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, r);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = border;
+  ctx.stroke();
+  ctx.restore();
+}
+function drawPillBadge(ctx, x, y, text, { bg = 'rgba(56,189,248,0.10)', border = 'rgba(56,189,248,0.40)', color = '#38bdf8', fontSize = 13 } = {}) {
+  ctx.save();
+  ctx.font = `600 ${fontSize}px ${FONT_KR}`;
+  const padX = fontSize * 0.8, h = fontSize * 1.9;
+  const w = ctx.measureText(text).width + padX * 2;
+  drawRoundedRect(ctx, x, y, w, h, h / 2);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + padX, y + h / 2 + 0.5);
+  ctx.restore();
+  return w;
+}
+function wrapText(ctx, text, maxWidth) {
+  const lines = [];
+  String(text).split('\n').forEach(para => {
+    let line = '';
+    const tokens = para.split(/(\s+)/);
+    for (const tok of tokens) {
+      const test = line + tok;
+      if (ctx.measureText(test).width <= maxWidth || !line) {
+        if (ctx.measureText(test).width > maxWidth && !line) {
+          let cur = '';
+          for (const ch of tok) {
+            if (ctx.measureText(cur + ch).width > maxWidth && cur) { lines.push(cur); cur = ch; } else cur += ch;
+          }
+          line = cur;
+        } else line = test;
+      } else {
+        lines.push(line.trimEnd());
+        line = tok.trimStart();
+      }
+    }
+    lines.push(line.trimEnd());
+  });
+  return lines;
+}
+function drawTextBlock(ctx, text, x, y, maxWidth, lineHeight, { color = '#f1f5f9', font = `400 18px ${FONT_KR}`, align = 'left' } = {}) {
+  ctx.save();
+  ctx.font = font;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'top';
+  const lines = wrapText(ctx, text, maxWidth);
+  lines.forEach((l, i) => ctx.fillText(l, x, y + i * lineHeight));
+  ctx.restore();
+  return y + lines.length * lineHeight;
+}
+function drawCursor(ctx, x, y, clickRipple01) {
+  ctx.save();
+  if (clickRipple01 > 0 && clickRipple01 < 1) {
+    const e = easeOutCubic(clickRipple01);
+    ctx.beginPath();
+    ctx.arc(x, y, 6 + e * 18, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(56,189,248,${(1 - e) * 0.8})`;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.moveTo(0, 0); ctx.lineTo(0, 20); ctx.lineTo(5, 15); ctx.lineTo(9, 23);
+  ctx.lineTo(12, 22); ctx.lineTo(8, 14); ctx.lineTo(14, 14); ctx.closePath();
+  ctx.fillStyle = '#f8fafc'; ctx.fill();
+  ctx.strokeStyle = '#0d1016'; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.stroke();
+  ctx.restore();
+}
+
+/* 무음 안내 자막 바 — y 598..638 고정. 씬 본문은 y 88..586 안에 배치할 것 */
+function drawSilentCaption(ctx, stepLabel, text, alpha) {
+  const a = clamp(alpha === undefined ? 1 : alpha, 0, 1);
+  if (a <= 0) return;
+  const x = SAFE_X, y = 598, w = SAFE_W, h = 40;
+  ctx.save();
+  ctx.globalAlpha *= a;
+  ctx.shadowBlur = 0;
+  drawRoundedRect(ctx, x, y, w, h, 8);
+  ctx.fillStyle = '#151b26';
+  ctx.fill();
+  drawRoundedRect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 8);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.stroke();
+
+  // 좌측 칩
+  ctx.font = `700 12px ${FONT_KR}`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  const label = String(stepLabel == null ? '' : stepLabel);
+  const chipW = label ? Math.ceil(ctx.measureText(label).width) + 20 : 0;
+  const chipX = x + 8, chipY = y + 8, chipH = 24;
+  if (label) {
+    drawRoundedRect(ctx, chipX, chipY, chipW, chipH, 6);
+    ctx.fillStyle = 'rgba(56,189,248,0.12)';
+    ctx.fill();
+    drawRoundedRect(ctx, chipX + 0.5, chipY + 0.5, chipW - 1, chipH - 1, 6);
+    ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+    ctx.stroke();
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText(label, chipX + 10, chipY + chipH / 2 + 0.5);
+  }
+
+  // 자막 본문 (넘치면 말줄임)
+  ctx.font = `500 15px ${FONT_KR}`;
+  ctx.fillStyle = '#f8fafc';
+  const tx = chipX + chipW + (label ? 12 : 6);
+  const maxW = x + w - 16 - tx;
+  let s = String(text == null ? '' : text);
+  if (ctx.measureText(s).width > maxW) {
+    while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+    s += '…';
+  }
+  ctx.fillText(s, tx, y + h / 2 + 0.5);
+  ctx.restore();
+}
+
+/* 매트 배경: 솔리드 + 은은한 헤어라인 그리드/도트. 아우라 블럽 없음 */
+function drawBackground(ctx, timeSec) {
+  ctx.fillStyle = '#0d1016';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(255,255,255,0.022)';
+  for (let x = SAFE_X; x <= SAFE_X + SAFE_W; x += 96) ctx.fillRect(x, 0, 1, H);
+  for (let y = 72; y < H; y += 96) ctx.fillRect(0, y, W, 1);
+  ctx.fillStyle = 'rgba(148,163,184,0.06)';
+  for (let y = 24; y < H; y += 24) for (let x = 16; x < W; x += 24) ctx.fillRect(x, y, 1, 1);
+}
+function drawHUD(ctx, timeSec, idx) {
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.font = `600 13px ${FONT_MONO}`;
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath(); ctx.arc(SAFE_X + 4, 44, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#94a3b8';
+  ctx.textAlign = 'left';
+  ctx.fillText('OPEN VIEW · v0.5.0 USAGE GUIDE', SAFE_X + 16, 44);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillText(`${String(idx + 1).padStart(2, '0')} / 07`, SAFE_X + SAFE_W, 44);
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  ctx.fillRect(SAFE_X, 66, SAFE_W, 1);
+  const scenes = window.MOTION_META.scenes, gap = 8, segW = (SAFE_W - gap * 6) / 7, y = 664;
+  scenes.forEach((s, i) => {
+    const x = SAFE_X + i * (segW + gap);
+    const p = invLerp(s.startSec, s.endSec, timeSec); // 진행 바는 선형: 시간 정보를 왜곡하지 않음
+    drawRoundedRect(ctx, x, y, segW, 3, 1.5);
+    ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fill();
+    if (p > 0) { drawRoundedRect(ctx, x, y, Math.max(3, segW * p), 3, 1.5); ctx.fillStyle = i === idx ? '#38bdf8' : 'rgba(148,163,184,0.55)'; ctx.fill(); }
+    ctx.textAlign = 'left';
+    ctx.font = `${i === idx ? 700 : 500} 13px ${FONT_KR}`;
+    ctx.fillStyle = i === idx ? '#f1f5f9' : 'rgba(148,163,184,0.6)';
+    ctx.fillText(`${String(i + 1).padStart(2, '0')} ${s.label}`, x, y + 22);
+  });
+  ctx.restore();
+}
+
+function renderScene0(ctx, localT, dur, alpha) {
+  ctx.save();
+  const rr = (x, y, w, h, r) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  };
+
+  // 배경: 매트 그라파이트 단색
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#0d1016';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+
+  // 좌측: 섹션 배지 + 헤드라인
+  const tp = easeOutCubic(subProgress(localT, 0.2, 0.5));
+  ctx.globalAlpha = alpha * tp;
+  drawPillBadge(ctx, SAFE_X, 96, '01 · WHEN TO USE', { bg: '#141922', border: 'rgba(255,255,255,0.10)', color: '#38bdf8', fontSize: 14 });
+
+  ctx.font = '800 38px ' + FONT_KR;
+  const lines = wrapText(ctx, '언제 Open View가 필요할까요?', 400);
+  lines.forEach((ln, li) => {
+    const p = easeOutCubic(subProgress(localT, 0.4 + li * 0.12, 0.5));
+    ctx.globalAlpha = alpha * p;
+    ctx.fillStyle = '#f1f5f9';
+    ctx.font = '800 38px ' + FONT_KR;
+    ctx.fillText(ln, SAFE_X, 142 + li * 50 + lerp(12, 0, p));
+  });
+
+  const sp = easeOutCubic(subProgress(localT, 0.9, 0.6));
+  ctx.globalAlpha = alpha * sp;
+  drawTextBlock(ctx, '화면과 백엔드가 어긋날 때 바로 꺼내 쓰는 로컬 인스펙터', SAFE_X, 160 + lines.length * 50, 400, 30, { color: '#94a3b8', font: '400 19px ' + FONT_KR });
+
+  // 우측: 매트 카드 3개 (① ② ③)
+  const cards = [
+    ['이 버튼, 코드가 어디 있지?', '화면 요소의 소스 파일·컴포넌트 위치를 못 찾을 때', '코드 위치', '#fbbf24'],
+    ['클릭 뒤 API·DB 흐름이 안 보여요', '요청 후 어떤 API·SQL·트랜잭션이 도는지 모를 때', 'API·DB 흐름', '#38bdf8'],
+    ['동시 요청 충돌·오류가 의심돼요', '행 잠금 여부나 런타임 오류를 재현하기 어려울 때', '동시성·오류', '#f87171']
+  ];
+  const cardX = 510, cardW = 706, cardH = 136, cardGap = 20, cardY0 = 100;
+  cards.forEach((c, i) => {
+    const p = easeOutCubic(subProgress(localT, 1.3 + i * 0.7, 0.55));
+    if (p <= 0) return;
+    const x = cardX + lerp(24, 0, p), y = cardY0 + i * (cardH + cardGap);
+    ctx.globalAlpha = alpha * p;
+
+    rr(x, y, cardW, cardH, 14);
+    ctx.fillStyle = '#141922';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 기능 컬러 액센트 바
+    ctx.fillStyle = c[3];
+    ctx.fillRect(x, y + 22, 3, cardH - 44);
+
+    // 번호 배지
+    const bx = x + 52, by = y + cardH / 2;
+    ctx.beginPath();
+    ctx.arc(bx, by, 20, 0, Math.PI * 2);
+    ctx.fillStyle = '#1a202c';
+    ctx.fill();
+    ctx.strokeStyle = c[3];
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.font = '700 18px ' + FONT_MONO;
+    ctx.fillStyle = c[3];
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1), bx, by + 1);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+
+    // 제목 + 한 줄 설명
+    ctx.font = '700 24px ' + FONT_KR;
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillText(c[0], x + 92, y + 34);
+    ctx.font = '400 17px ' + FONT_KR;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(c[1], x + 92, y + 78);
+
+    // 라벨 콜아웃
+    ctx.font = '600 13px ' + FONT_KR;
+    const tw = ctx.measureText(c[2]).width + 22;
+    rr(x + cardW - tw - 20, y + 18, tw, 26, 13);
+    ctx.fillStyle = '#1a202c';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = c[3];
+    ctx.fillText(c[2], x + cardW - tw - 9, y + 24);
+
+    // 카드 사이 진행 화살표
+    if (i < cards.length - 1) {
+      const ap = subProgress(localT, 1.3 + (i + 1) * 0.7 - 0.2, 0.3);
+      if (ap > 0) {
+        ctx.globalAlpha = alpha * ap;
+        const ax = cardX + 52, ay = y + cardH + 4;
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax, ay + 12);
+        ctx.moveTo(ax - 4, ay + 8);
+        ctx.lineTo(ax, ay + 12);
+        ctx.lineTo(ax + 4, ay + 8);
+        ctx.stroke();
+      }
+    }
+  });
+
+  // 좌측 결론 콜아웃: 세 경우 모두 → Open View
+  const lp = easeOutCubic(subProgress(localT, 3.7, 0.5));
+  if (lp > 0) {
+    const bx = SAFE_X, by = 420 + lerp(12, 0, lp), bw = 400, bh = 76;
+    ctx.globalAlpha = alpha * lp;
+    rr(bx, by, bw, bh, 12);
+    ctx.fillStyle = '#1a202c';
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // 돋보기 아이콘
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(bx + 36, by + 34, 11, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(bx + 44, by + 42);
+    ctx.lineTo(bx + 53, by + 51);
+    ctx.stroke();
+    ctx.font = '700 19px ' + FONT_KR;
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillText('① ② ③ 이럴 때 → Open View 실행', bx + 70, by + 16);
+    ctx.font = '400 15px ' + FONT_KR;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('화면에서 코드·API·DB까지 한 번에 추적', bx + 70, by + 46);
+  }
+
+  // 무음 안내 자막
+  const capP = easeOutCubic(subProgress(localT, 0.6, 0.5));
+  ctx.globalAlpha = 1;
+  drawSilentCaption(ctx, '01 언제 쓰나요', '화면 요소의 코드 위치나 API·DB 흐름이 안 보일 때 바로 실행하세요', alpha * capP);
+  ctx.restore();
+}
+
+function renderScene1(ctx, localT, dur, alpha) {
+  ctx.save();
+  const rr = (x, y, w, h, r) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  };
+
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#0d1016';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+
+  // 헤더
+  const hp = easeOutCubic(subProgress(localT, 0, 0.6));
+  ctx.globalAlpha = alpha * hp;
+  drawPillBadge(ctx, SAFE_X, 90, '02 · HOW TO USE', { bg: '#141922', border: 'rgba(255,255,255,0.10)', color: '#38bdf8', fontSize: 14 });
+  ctx.font = '800 34px ' + FONT_KR;
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillText('코드 수정 0줄, 3단계로 시작', SAFE_X, 126 + lerp(12, 0, hp));
+
+  // 진행 레일
+  const railY = 186;
+  ctx.globalAlpha = alpha * hp;
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  ctx.fillRect(SAFE_X, railY, SAFE_W, 2);
+  const fill = clamp(invLerp(0.6, 5.2, localT), 0, 1);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(SAFE_X, railY, SAFE_W * fill, 2);
+
+  // 단계 카드
+  const cw = (SAFE_W - 48) / 3, cy = 204, ch = 220;
+  const steps = [
+    ['STEP ①', '프로젝트 연결', "작업 중인 웹 프로젝트 폴더를 첨부하거나 AI에게 'Open View로 띄워줘' 요청", 0.6],
+    ['STEP ②', '자동 프록시', '127.0.0.1:3000 앞단에 자동 연결 (원본 코드 수정 0줄)', 2.4],
+    ['STEP ③', '평소처럼 조작', '화면 호버·클릭만으로 코드·API·DB 실시간 추적', 3.8]
+  ];
+
+  steps.forEach((s, i) => {
+    const p = easeOutCubic(subProgress(localT, s[3], 0.55));
+    if (p <= 0) return;
+    const x = SAFE_X + i * (cw + 24);
+    const nextStart = i < 2 ? steps[i + 1][3] : 999;
+    const active = localT >= s[3] && localT < nextStart;
+    const done = localT >= nextStart;
+    ctx.save();
+    ctx.globalAlpha = alpha * p;
+    ctx.translate(0, lerp(18, 0, p));
+
+    rr(x, cy, cw, ch, 14);
+    ctx.fillStyle = '#141922';
+    ctx.fill();
+    ctx.strokeStyle = active ? '#38bdf8' : 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.font = '700 14px ' + FONT_MONO;
+    ctx.fillStyle = done ? '#34d399' : '#38bdf8';
+    ctx.fillText(s[0] + (done ? '  ✓' : ''), x + 24, cy + 22);
+    ctx.font = '800 24px ' + FONT_KR;
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillText(s[1], x + 24, cy + 48);
+    drawTextBlock(ctx, s[2], x + 24, cy + 92, cw - 48, 26, { color: '#94a3b8', font: '400 17px ' + FONT_KR });
+
+    if (i === 0) {
+      const kp = easeOutCubic(subProgress(localT, 1.0, 0.4));
+      ctx.globalAlpha = alpha * p * kp;
+      drawPillBadge(ctx, x + 24, cy + 178, '폴더 첨부', { bg: '#1a202c', border: 'rgba(255,255,255,0.10)', color: '#f1f5f9', fontSize: 13 });
+      ctx.font = '500 13px ' + FONT_KR;
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText('또는', x + 122, cy + 184);
+      drawPillBadge(ctx, x + 160, cy + 178, 'AI에게 요청', { bg: '#1a202c', border: 'rgba(255,255,255,0.10)', color: '#f1f5f9', fontSize: 13 });
+    }
+    if (i === 1) {
+      const kp = easeOutCubic(subProgress(localT, 2.8, 0.4));
+      ctx.globalAlpha = alpha * p * kp;
+      drawPillBadge(ctx, x + 24, cy + 178, '✓ 원본 코드 수정 0줄', { bg: '#1a202c', border: '#34d399', color: '#34d399', fontSize: 13 });
+    }
+    if (i === 2) {
+      ['코드', 'API', 'DB'].forEach((t, k) => {
+        const on = localT > 4.6 + k * 0.2;
+        ctx.fillStyle = on ? '#34d399' : 'rgba(255,255,255,0.10)';
+        ctx.beginPath();
+        ctx.arc(x + 32 + k * 74, cy + 190, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.font = '500 14px ' + FONT_KR;
+        ctx.fillStyle = on ? '#f1f5f9' : '#94a3b8';
+        ctx.fillText(t, x + 44 + k * 74, cy + 182);
+      });
+      const hov = easeInOutCubic(subProgress(localT, 3.9, 0.6));
+      drawCursor(ctx, lerp(x + cw - 40, x + cw - 96, hov), cy + 180, subProgress(localT, 4.5, 0.4));
+    }
+    ctx.restore();
+  });
+
+  // 단계 사이 진행 화살표
+  for (let i = 0; i < 2; i++) {
+    const ap = easeOutCubic(subProgress(localT, steps[i + 1][3] - 0.35, 0.35));
+    if (ap <= 0) continue;
+    const ax = SAFE_X + (i + 1) * cw + i * 24 + 4, ay = cy + ch / 2;
+    ctx.globalAlpha = alpha * ap;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(ax + 16 * ap, ay);
+    ctx.moveTo(ax + 16 * ap - 5, ay - 5);
+    ctx.lineTo(ax + 16 * ap, ay);
+    ctx.lineTo(ax + 16 * ap - 5, ay + 5);
+    ctx.stroke();
+  }
+
+  // 터미널 박스: 시작 방법 두 가지 병기
+  const tY = 444, tH = 136;
+  const tp = easeOutCubic(subProgress(localT, 0.8, 0.5));
+  ctx.globalAlpha = alpha * tp;
+  rr(SAFE_X, tY, SAFE_W, tH, 12);
+  ctx.fillStyle = '#1a202c';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.font = '500 14px ' + FONT_KR;
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText('# 방법 A · AI 에이전트에게 자연어로 요청', SAFE_X + 24, tY + 14);
+
+  const req = 'AI 요청: 이 프로젝트 Open View로 띄워줘';
+  const n = Math.floor(clamp((localT - 1.0) / 0.04, 0, req.length));
+  const typed = req.slice(0, n);
+  ctx.font = '600 17px ' + FONT_MONO;
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillText(typed, SAFE_X + 24, tY + 40);
+  if (n < req.length && Math.floor(localT * 2) % 2 === 0) {
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(SAFE_X + 26 + ctx.measureText(typed).width, tY + 40, 9, 19);
+  }
+
+  const op = easeOutCubic(subProgress(localT, 2.2, 0.5));
+  ctx.globalAlpha = alpha * tp * op;
+  ctx.font = '500 14px ' + FONT_KR;
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText('# 방법 B · 프로젝트 폴더를 지정해 직접 실행', SAFE_X + 24, tY + 74);
+  ctx.font = '600 17px ' + FONT_MONO;
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillText('$ node scripts/launch.mjs --project <프로젝트_폴더>', SAFE_X + 24, tY + 100);
+
+  const okP = easeOutCubic(subProgress(localT, 2.9, 0.4));
+  if (okP > 0) {
+    ctx.globalAlpha = alpha * okP;
+    ctx.font = '600 15px ' + FONT_KR;
+    ctx.fillStyle = '#34d399';
+    ctx.textAlign = 'right';
+    ctx.fillText('✓ 연결됨 · 127.0.0.1:3000', SAFE_X + SAFE_W - 24, tY + 101);
+    ctx.textAlign = 'left';
+  }
+
+  // 무음 안내 자막
+  const capP = easeOutCubic(subProgress(localT, 0.5, 0.5));
+  ctx.globalAlpha = 1;
+  drawSilentCaption(ctx, '02 시작 방법', '프로젝트 폴더를 첨부하거나 AI에게 띄워달라고 말하면 코드 수정 없이 바로 연결됩니다', alpha * capP);
+  ctx.restore();
+}
+
+// 참고: "시작 방법(폴더 지정 실행 / 에이전트 자연어 요청)" 안내는
+// 1-기준 씬 2·씬 6(= renderScene1 / renderScene5)에 해당한다고 보고 이 두 함수에는 넣지 않았습니다.
+
+function renderScene2(ctx, localT, dur, alpha) {
+  const t = localT;
+  const C = {
+    card: '#141922', card2: '#1a202c', line: 'rgba(255,255,255,0.10)',
+    text: '#f1f5f9', sub: '#94a3b8', dim: '#64748b',
+    active: '#38bdf8', ok: '#34d399', wait: '#fbbf24'
+  };
+
+  ctx.save();
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  ctx.globalAlpha = alpha;
+
+  // 로컬 드로잉 유틸 (매트 카드 / 단계 배지)
+  const card = (x, y, w, h, r, bg, border) => {
+    ctx.fillStyle = bg;
+    drawRoundedRect(ctx, x, y, w, h, r);
+    ctx.fill();
+    ctx.strokeStyle = border || C.line;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  };
+  const step = (x, y, text, col, p) => {
+    if (p <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha * clamp(p, 0, 1);
+    ctx.font = `600 13px ${FONT_KR}`;
+    const w = ctx.measureText(text).width + 22;
+    ctx.fillStyle = '#0d1016';
+    drawRoundedRect(ctx, x, y - 12, w, 24, 12);
+    ctx.fill();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = col;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + 11, y + 1);
+    ctx.restore();
+  };
+
+  // ── 헤더 ─────────────────────────────────────────────
+  const hIn = easeOutExpo(subProgress(t, 0, 0.6));
+  drawPillBadge(ctx, SAFE_X, 96, '03 · HOVER → SOURCE', { bg: C.card2, border: C.line, color: C.sub, fontSize: 13 });
+  ctx.globalAlpha = alpha * hIn;
+  ctx.fillStyle = C.text;
+  ctx.font = `700 32px ${FONT_KR}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('가리키면 코드 줄, 누르면 실행 경로까지', SAFE_X, 158);
+
+  // ── 좌측: 앱 화면 카드 (y 176..444) ───────────────────
+  const cardY = 176, cardH = 268;
+  const lx = SAFE_X - 40 * (1 - hIn);
+  card(lx, cardY, 556, cardH, 12, C.card);
+  ctx.fillStyle = C.text;
+  ctx.font = `600 19px ${FONT_KR}`;
+  ctx.fillText('PulseSeat 예약 화면', lx + 28, 216);
+  ctx.fillStyle = C.sub;
+  ctx.font = `14px ${FONT_KR}`;
+  ctx.fillText('공연: 7월 20일 19:00 · A구역 12열', lx + 28, 244);
+  for (let i = 0; i < 10; i++) {
+    ctx.fillStyle = i < 2 ? '#2a3140' : 'rgba(56,189,248,0.22)';
+    drawRoundedRect(ctx, lx + 28 + i * 34, 262, 26, 26, 5);
+    ctx.fill();
+  }
+
+  const bx = lx + 28, by = 350, bw = 220, bh = 52;
+  const hover = t > 2.2;
+  const clickS = t > 3.8 && t < 4.1 ? 0.97 : 1;
+  ctx.save();
+  ctx.translate(bx + bw / 2, by + bh / 2);
+  ctx.scale(clickS, clickS);
+  ctx.fillStyle = hover ? '#0284c7' : '#0369a1';
+  drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, 10);
+  ctx.fill();
+  ctx.strokeStyle = hover ? C.active : C.line;
+  ctx.lineWidth = hover ? 1.5 : 1;
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 17px ${FONT_KR}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('좌석 예약 확정', 0, 1);
+  ctx.restore();
+
+  // ── 우측: 소스 코드 카드 (y 176..444) ─────────────────
+  const rx = 644 + 40 * (1 - hIn);
+  card(rx, cardY, 572, cardH, 12, C.card);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = C.dim;
+  ctx.font = `13px ${FONT_MONO}`;
+  ctx.fillText('src/app/page.tsx', rx + 24, 204);
+  ctx.strokeStyle = C.line;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(rx + 1, 214.5);
+  ctx.lineTo(rx + 571, 214.5);
+  ctx.stroke();
+
+  const scroll = easeOutCubic(subProgress(t, 2.2, 0.6));
+  const startLn = Math.round(lerp(98, 105, scroll));
+  const code = ['const [seat, setSeat] = useState(null);', 'async function handleReserve() {', '  await fetch("/api/reservations",', '    { method: "POST" });', '}', 'return (', '  <section>', '    <SeatGrid />', '    <button', '      className="btn-primary"', '      onClick={handleReserve}>', '      좌석 예약 확정', '    </button>', '  </section>', ');', '}', '', '', ''];
+  const codeY0 = 240, lineH = 25;
+  const hlOn = t > 2.4;
+  const hlY = codeY0 + 4 * lineH; // 109번 줄(스크롤 완료 시 5번째 줄)
+  for (let i = 0; i < 8; i++) {
+    const ln = startLn + i, y = codeY0 + i * lineH;
+    const isHl = ln === 109 && hlOn;
+    if (isHl) {
+      const w = easeOutCubic(subProgress(t, 2.4, 0.5));
+      ctx.fillStyle = 'rgba(56,189,248,0.12)';
+      ctx.fillRect(rx + 12, y - 17, 548 * w, 24);
+      ctx.fillStyle = C.active;
+      ctx.fillRect(rx + 12, y - 17, 2, 24);
+    }
+    ctx.font = `13px ${FONT_MONO}`;
+    ctx.fillStyle = isHl ? C.active : '#475569';
+    ctx.fillText(String(ln), rx + 24, y);
+    ctx.fillStyle = isHl ? C.text : '#aab4c3';
+    ctx.fillText(code[(ln - 98) % code.length] || '', rx + 70, y);
+  }
+
+  // ── 커서 경로 ────────────────────────────────────────
+  const cp = easeInOutCubic(subProgress(t, 0.4, 1.8));
+  const target = { x: bx + bw * 0.6, y: by + bh * 0.6 };
+  const pos = cubicBezierPoint({ x: 470, y: 226 }, { x: 430, y: 300 }, { x: 300, y: 300 }, target, cp);
+
+  // ── ① 호버 → 툴팁 + ② 소스 줄 연결선 ──────────────────
+  if (hover) {
+    const tp = easeOutCubic(subProgress(t, 2.2, 0.35));
+    ctx.save();
+    ctx.globalAlpha = alpha * tp;
+    drawPillBadge(ctx, bx, by - 42 + 4 * (1 - tp), 'src/app/page.tsx:109', { bg: C.card2, border: C.active, color: C.active, fontSize: 13 });
+
+    const lp = easeOutCubic(subProgress(t, 2.4, 0.6));
+    if (lp > 0) {
+      const sx = bx + bw + 6, sy = by + bh / 2, ex = 656, ey = hlY - 5;
+      const cx2 = lerp(sx, ex, lp), cy2 = lerp(sy, ey, lp);
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = C.active;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(cx2, cy2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = C.active;
+      ctx.beginPath();
+      ctx.arc(cx2, cy2, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  step(bx, by + bh + 22, '① 호버', C.active, easeOutCubic(subProgress(t, 2.2, 0.35)));
+  step(rx + 572 - 150, hlY - 5, '② 소스 줄 강조', C.active, easeOutCubic(subProgress(t, 2.8, 0.35)));
+
+  // ── 클릭 링 (얇은 선, 발광 없음) ───────────────────────
+  const rp = subProgress(t, 3.8, 0.7);
+  if (rp > 0 && rp < 1) {
+    ctx.strokeStyle = `rgba(56,189,248,${0.7 * (1 - rp)})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, 10 + 30 * easeOutCubic(rp), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // ── ③ 클릭 → 실행 경로 파이프라인 (y 472..552) ─────────
+  step(SAFE_X, 482, '③ 클릭 → 실행 경로', C.active, easeOutCubic(subProgress(t, 4.3, 0.4)));
+
+  const labels = ['<button>', 'handleReserve', 'POST /api/reservations', '200 OK'];
+  const nx = [64, 340, 620, 1000], nw = [200, 200, 300, 216], ny = 504, nh = 48;
+  const cy = ny + nh / 2;
+  const pulseP = subProgress(t, 5.0, 1.8);
+
+  for (let i = 0; i < 3; i++) {
+    const dp = easeOutCubic(subProgress(t, 4.7 + i * 0.12, 0.5));
+    if (dp <= 0) continue;
+    const x0 = nx[i] + nw[i] + 8, x1 = nx[i + 1] - 8;
+    const passed = pulseP * 3 >= i + 1;
+    const xe = lerp(x0, x1, dp);
+    ctx.strokeStyle = passed ? C.active : 'rgba(255,255,255,0.22)';
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x0, cy);
+    ctx.lineTo(xe - 6, cy);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(xe, cy);
+    ctx.lineTo(xe - 7, cy - 4);
+    ctx.lineTo(xe - 7, cy + 4);
+    ctx.closePath();
+    ctx.fill();
+
+    const seg = pulseP * 3 - i;
+    if (seg > 0 && seg < 1) {
+      ctx.fillStyle = C.active;
+      ctx.beginPath();
+      ctx.arc(lerp(x0, x1, easeInOutCubic(seg)), cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  for (let i = 0; i < 4; i++) {
+    const np = easeOutCubic(subProgress(t, 4.5 + i * 0.12, 0.4));
+    if (np <= 0) continue;
+    const reached = pulseP > 0 && pulseP * 3 >= i;
+    const ok = i === 3 && pulseP >= 1;
+    ctx.save();
+    ctx.globalAlpha = alpha * np;
+    ctx.translate(0, 8 * (1 - np));
+    card(nx[i], ny, nw[i], nh, 10, C.card2, ok ? C.ok : reached ? C.active : C.line);
+    ctx.fillStyle = ok ? C.ok : reached ? C.text : C.sub;
+    ctx.font = `600 14px ${FONT_MONO}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText((ok ? '✓ ' : '') + labels[i], nx[i] + nw[i] / 2, cy + 1);
+    ctx.restore();
+  }
+
+  ctx.globalAlpha = alpha;
+  drawCursor(ctx, pos.x, pos.y, rp > 0 && rp < 1 ? rp : 0);
+  ctx.restore();
+
+  drawSilentCaption(ctx, '03 · HOVER → SOURCE', '요소에 마우스를 올리면 정확한 코드 줄을, 클릭하면 API·응답까지의 실행 경로를 보여줍니다', alpha);
+}
+
+function renderScene3(ctx, localT, dur, alpha) {
+  const t = localT;
+  const C = {
+    card: '#141922', card2: '#1a202c', line: 'rgba(255,255,255,0.10)',
+    text: '#f1f5f9', sub: '#94a3b8', dim: '#64748b',
+    active: '#38bdf8', ok: '#34d399', wait: '#fbbf24'
+  };
+
+  ctx.save();
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  const card = (x, y, w, h, r, bg, border) => {
+    ctx.fillStyle = bg;
+    drawRoundedRect(ctx, x, y, w, h, r);
+    ctx.fill();
+    ctx.strokeStyle = border || C.line;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  };
+  const note = (x, y, text, col, p) => {
+    if (p <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha * clamp(p, 0, 1);
+    ctx.fillStyle = col;
+    ctx.font = `600 12px ${FONT_KR}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  };
+
+  // ── 헤더 ─────────────────────────────────────────────
+  const ex = easeOutExpo(subProgress(t, 0, 0.6));
+  drawPillBadge(ctx, SAFE_X, 96, '04 · RACE & DB', { bg: C.card2, border: C.line, color: C.sub, fontSize: 13 });
+  ctx.globalAlpha = alpha * ex;
+  ctx.fillStyle = C.text;
+  ctx.font = `700 32px ${FONT_KR}`;
+  ctx.fillText('2× 동시 Race 재현과 FOR UPDATE 행 잠금 검증', SAFE_X, 158);
+
+  // ── 스윔레인 (y 180..284 / 296..400) ──────────────────
+  const laneH = 104;
+  const lanes = [{ y: 180, label: 'TX #1', sub: '요청 A' }, { y: 296, label: 'TX #2', sub: '요청 B' }];
+  lanes.forEach(l => {
+    card(64, l.y, 1152, laneH, 12, C.card);
+    ctx.fillStyle = C.text;
+    ctx.font = `700 17px ${FONT_MONO}`;
+    ctx.fillText(l.label, 88, l.y + 50);
+    ctx.fillStyle = C.dim;
+    ctx.font = `13px ${FONT_KR}`;
+    ctx.fillText(l.sub, 88, l.y + 72);
+    ctx.strokeStyle = C.line;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(162.5, l.y + 16);
+    ctx.lineTo(162.5, l.y + laneH - 16);
+    ctx.stroke();
+  });
+  ctx.globalAlpha = alpha;
+
+  const BH = 40;
+  const block = (x, y, w, text, p, col, dashed) => {
+    if (p <= 0) return;
+    const s = easeOutCubic(clamp(p, 0, 1));
+    ctx.save();
+    ctx.globalAlpha = alpha * s;
+    ctx.translate(0, 6 * (1 - s));
+    ctx.fillStyle = C.card2;
+    drawRoundedRect(ctx, x, y, w, BH, 8);
+    ctx.fill();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    if (dashed) ctx.setLineDash([4, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = dashed ? C.sub : col === C.active ? C.text : col;
+    ctx.font = `600 13px ${FONT_MONO}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + w / 2, y + BH / 2 + 1);
+    ctx.restore();
+  };
+
+  // ── TX #1 ────────────────────────────────────────────
+  const y1 = 212;
+  const tx1 = [[180, 90, 'BEGIN', 1.0], [280, 200, 'FOR UPDATE (잠금 획득)', 1.3], [490, 140, 'UPDATE seats', 2.2], [640, 90, 'INSERT', 2.5], [740, 100, 'COMMIT ✓', 2.8]];
+  tx1.forEach(([x, w, s, st]) => block(x, y1, w, s, subProgress(t, st, 0.4), s.startsWith('COMMIT') ? C.ok : s.startsWith('FOR') ? C.wait : C.active));
+  block(860, y1, 240, '[Post-Commit] audit_logs', subProgress(t, 3.1, 0.4), 'rgba(255,255,255,0.22)', true);
+  note(180, 272, '① 두 요청 동시 시작', C.sub, subProgress(t, 1.0, 0.4));
+
+  // ── TX #2 ────────────────────────────────────────────
+  const y2 = 328;
+  block(180, y2, 90, 'BEGIN', subProgress(t, 1.0, 0.4), C.active);
+
+  const released = t > 3.0;
+  const wp = clamp(subProgress(t, 1.6, 1.4), 0, 1);
+  if (wp > 0) {
+    const waitCol = released ? C.ok : C.wait;
+    const ww = Math.max(150, 560 * wp);
+    ctx.fillStyle = released ? 'rgba(52,211,153,0.08)' : 'rgba(251,191,36,0.08)';
+    drawRoundedRect(ctx, 280, y2, ww, BH, 8);
+    ctx.fill();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = waitCol;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 자물쇠 아이콘 (대기: amber, 해제: green)
+    const lkx = 302, lky = y2 + BH / 2 + 3;
+    const hop = released ? -4 * easeOutCubic(subProgress(t, 3.0, 0.4)) : 0;
+    ctx.strokeStyle = waitCol;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(lkx, lky - 6 + hop, 5.5, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = waitCol;
+    drawRoundedRect(ctx, lkx - 8, lky - 6, 16, 12, 3);
+    ctx.fill();
+
+    ctx.fillStyle = waitCol;
+    ctx.font = `600 14px ${FONT_KR}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`잠금 대기 ${Math.round(162 * wp)}ms`, 320, y2 + BH / 2 + 1);
+    ctx.textBaseline = 'alphabetic';
+  }
+  block(852, y2, 120, 'FOR UPDATE', subProgress(t, 3.5, 0.4), C.wait);
+  block(980, y2, 100, 'UPDATE', subProgress(t, 3.6, 0.4), C.active);
+  block(1088, y2, 104, 'COMMIT ✓', subProgress(t, 3.7, 0.4), C.ok);
+  note(280, 388, '② TX #1 이 커밋할 때까지 직렬화 대기', C.wait, subProgress(t, 1.8, 0.4));
+  note(852, 388, '③ 잠금 획득 후 순서대로 진행', C.ok, subProgress(t, 3.6, 0.4));
+
+  // ── 직렬화 기준선 (TX #1 COMMIT 시점) ──────────────────
+  const gp = clamp(subProgress(t, 4.2, 0.4), 0, 1);
+  if (gp > 0) {
+    ctx.save();
+    ctx.globalAlpha = alpha * gp;
+    ctx.setLineDash([3, 4]);
+    ctx.strokeStyle = C.ok;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(846.5, 188);
+    ctx.lineTo(846.5, 188 + 204 * easeOutCubic(gp));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = C.ok;
+    ctx.font = `600 12px ${FONT_KR}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('COMMIT → 잠금 해제', 856, 203);
+    ctx.restore();
+  }
+
+  // ── 하단 좌: Before → After (y 420..560) ──────────────
+  const rp = easeOutCubic(subProgress(t, 4.6, 0.6));
+  if (rp > 0) {
+    ctx.save();
+    ctx.globalAlpha = alpha * rp;
+    ctx.translate(0, 12 * (1 - rp));
+    card(64, 420, 640, 140, 12, C.card);
+    ctx.fillStyle = C.sub;
+    ctx.font = `13px ${FONT_MONO}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('실제 DB 기록 · seats.remaining', 92, 450);
+
+    const flip = easeInOutCubic(subProgress(t, 4.8, 0.8));
+    const after = flip > 0.5;
+
+    // Before
+    card(92, 466, 240, 72, 8, C.card2);
+    ctx.fillStyle = C.dim;
+    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.fillText('BEFORE', 110, 490);
+    ctx.fillStyle = C.sub;
+    ctx.font = `700 24px ${FONT_KR}`;
+    ctx.fillText('잔여 8석', 110, 524);
+
+    // 화살표
+    ctx.strokeStyle = after ? C.ok : 'rgba(255,255,255,0.3)';
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(344, 502);
+    ctx.lineTo(368, 502);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(376, 502);
+    ctx.lineTo(367, 497);
+    ctx.lineTo(367, 507);
+    ctx.closePath();
+    ctx.fill();
+
+    // After
+    card(388, 466, 240, 72, 8, after ? 'rgba(52,211,153,0.08)' : C.card2, after ? C.ok : C.line);
+    ctx.fillStyle = after ? C.ok : C.dim;
+    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.fillText('AFTER', 406, 490);
+    ctx.fillStyle = after ? C.text : C.sub;
+    ctx.font = `700 24px ${FONT_KR}`;
+    ctx.fillText(after ? '잔여 7석' : '잔여 8석', 406, 524);
+    if (after) {
+      ctx.fillStyle = C.ok;
+      ctx.font = `600 13px ${FONT_MONO}`;
+      ctx.textAlign = 'right';
+      ctx.fillText('-1', 610, 522);
+    }
+    ctx.restore();
+  }
+
+  // ── 하단 우: 검증 결과 (y 420..560) ───────────────────
+  const vp = easeOutCubic(subProgress(t, 5.6, 0.6));
+  if (vp > 0) {
+    ctx.save();
+    ctx.globalAlpha = alpha * vp;
+    ctx.translate(0, 12 * (1 - vp));
+    card(728, 420, 488, 140, 12, C.card, C.ok);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = C.ok;
+    ctx.font = `600 13px ${FONT_MONO}`;
+    ctx.fillText('✓ 검증 완료', 756, 452);
+    ctx.fillStyle = C.text;
+    ctx.font = `700 21px ${FONT_KR}`;
+    ctx.fillText('FOR UPDATE 행 잠금 관측됨', 756, 492);
+    ctx.fillStyle = C.sub;
+    ctx.font = `14px ${FONT_KR}`;
+    ctx.fillText('실제 서버 계측 · 직렬화 대기 162ms', 756, 526);
+    ctx.restore();
+  }
+
+  ctx.restore();
+
+  drawSilentCaption(ctx, '04 · RACE & DB', '요청을 2배 동시 재실행해 FOR UPDATE 행 잠금과 직렬화 대기를 실제 DB 기록으로 검증합니다', alpha);
+}
+
+function renderScene4(ctx, localT, dur, alpha) {
+  // ── 팔레트 (매트 Graphite) ─────────────────────────────────────────────
+  const C = {
+    bg: '#0d1016', card: '#141922', card2: '#1a202c', line: 'rgba(255,255,255,0.10)',
+    text: '#f1f5f9', sub: '#94a3b8', active: '#38bdf8', ok: '#34d399', wait: '#fbbf24', danger: '#f87171'
+  };
+
+  // ── 타임라인 ───────────────────────────────────────────────────────────
+  const hT = easeOutCubic(subProgress(localT, 0.0, 0.5));                    // 헤더 in
+  const out = 1 - easeInOutCubic(subProgress(localT, dur - 0.45, 0.45));     // 마지막 0.45s out
+  const cardL = easeOutCubic(subProgress(localT, 0.35, 0.55));
+  const cardR = easeOutCubic(subProgress(localT, 0.55, 0.55));
+  const selIn = easeOutCubic(subProgress(localT, 1.3, 0.4));                 // 날짜 선택 등장
+  const selMv = easeInOutCubic(subProgress(localT, 3.0, 0.6));               // 날짜 선택 이동
+  const lineP = easeInOutCubic(subProgress(localT, 1.6, 1.0));               // 연결선 채움
+  const badgeP = easeOutCubic(subProgress(localT, 2.0, 0.5));                // 92% 뱃지
+  const countP = easeOutCubic(subProgress(localT, 2.0, 0.9));
+  const flagP = easeOutCubic(subProgress(localT, 2.6, 0.45));                // 중복 의심/유사도 배지
+  const stripP = easeOutCubic(subProgress(localT, 3.4, 0.55));               // 하단 스트립
+
+  const base = clamp(alpha * out, 0, 1);
+  const setA = (a) => { ctx.globalAlpha = clamp(base * a, 0, 1); };
+
+  ctx.save();
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // ── 로컬 헬퍼 ──────────────────────────────────────────────────────────
+  const rr = (x, y, w, h, r, fill, stroke, lw) => {
+    if (fill) ctx.fillStyle = fill;
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1; }
+    drawRoundedRect(ctx, x, y, w, h, r);
+    if (fill) ctx.fill();
+    if (stroke) ctx.stroke();
+  };
+  const label = (text, x, y, font, color, align) => {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y);
+  };
+  // 폭을 넘지 않도록 폰트 크기를 줄여 맞춤
+  const fitFont = (text, weight, size, minSize, family, maxW) => {
+    let fs = size;
+    ctx.font = weight + ' ' + fs + 'px ' + family;
+    while (fs > minSize && ctx.measureText(text).width > maxW) {
+      fs -= 1;
+      ctx.font = weight + ' ' + fs + 'px ' + family;
+    }
+    return ctx.font;
+  };
+  // 폭을 반환하는 pill (alignRight면 x가 오른쪽 끝)
+  const pill = (x, y, text, color, h, fs, alignRight) => {
+    ctx.font = '600 ' + fs + 'px ' + FONT_KR;
+    const w = Math.ceil(ctx.measureText(text).width) + 22;
+    const px = alignRight ? x - w : x;
+    rr(px, y, w, h, h / 2, C.card2, color, 1);
+    label(text, px + w / 2, y + h / 2 + 0.5, '600 ' + fs + 'px ' + FONT_KR, color, 'center');
+    return w;
+  };
+
+  // ── 1. 헤더 (y 92..156) ────────────────────────────────────────────────
+  const hx = (1 - hT) * -12;
+  setA(hT);
+  pill(SAFE_X + hx, 92, '05 · DESIGN SOURCE', C.active, 24, 12, false);
+  pill(SAFE_X + SAFE_W - hx, 92, 'Tailwind · CSS Module · Global CSS', C.sub, 24, 12, true);
+  const title = '흩어진 UI 디자인 소스, 한곳에서 비교·판별';
+  label(title, SAFE_X + hx, 139, fitFont(title, '700', 30, 20, FONT_KR, SAFE_W), C.text, 'left');
+
+  // ── 미니 캘린더 프리뷰 ─────────────────────────────────────────────────
+  const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+  const DAY_A = 11, DAY_B = 19, DAYS = 30; // 2025년 6월: 1일 = 일요일
+  const drawCalendar = (px, py, pw, ph, variant) => {
+    rr(px, py, pw, ph, 10, C.card2, C.line, 1);
+    const pad = 12;
+    const colW = (pw - pad * 2) / 7;
+    const gy = py + 60;
+    const rowH = (ph - 60 - 8) / 5;
+    const cellX = (d) => px + pad + colW * (((d - 1) % 7) + 0.5);
+    const cellY = (d) => gy + rowH * (Math.floor((d - 1) / 7) + 0.5);
+    const chevron = (cx, cy, dir) => {
+      ctx.strokeStyle = C.sub; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - 2.5 * dir, cy - 4.5);
+      ctx.lineTo(cx + 2.5 * dir, cy);
+      ctx.lineTo(cx - 2.5 * dir, cy + 4.5);
+      ctx.stroke();
+    };
+
+    // 월 헤더: 좌측 정렬(Tailwind) vs 중앙 정렬(CSS Module)
+    const hy = py + 22;
+    if (variant === 0) {
+      label('2025년 6월', px + pad + 6, hy, '600 13px ' + FONT_KR, C.text, 'left');
+      chevron(px + pw - pad - 30, hy, -1);
+      chevron(px + pw - pad - 10, hy, 1);
+    } else {
+      label('2025. 06', px + pw / 2, hy, '600 13px ' + FONT_MONO, C.text, 'center');
+      chevron(px + pad + 10, hy, -1);
+      chevron(px + pw - pad - 10, hy, 1);
+    }
+
+    // 요일 행
+    for (let i = 0; i < 7; i++) {
+      const wc = variant === 0 && i === 0 ? C.danger : C.sub;
+      label(WEEK[i], px + pad + colW * (i + 0.5), py + 48, '500 11px ' + FONT_KR, wc, 'center');
+    }
+    ctx.strokeStyle = C.line; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(px + pad, py + 59.5);
+    ctx.lineTo(px + pw - pad, py + 59.5);
+    ctx.stroke();
+
+    // 선택 하이라이트 (A → B 이동)
+    if (selIn > 0) {
+      const sx = cellX(DAY_A) + (cellX(DAY_B) - cellX(DAY_A)) * selMv;
+      const sy = cellY(DAY_A) + (cellY(DAY_B) - cellY(DAY_A)) * selMv;
+      const sc = 0.6 + 0.4 * selIn;
+      const prevA = ctx.globalAlpha;
+      ctx.globalAlpha = prevA * selIn;
+      ctx.fillStyle = C.active;
+      if (variant === 0) {
+        const sw = 36 * sc, sh = 24 * sc;
+        rr(sx - sw / 2, sy - sh / 2, sw, sh, 6 * sc, C.active, null);
+      } else {
+        ctx.beginPath();
+        ctx.arc(sx, sy, 12.5 * sc, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = prevA;
+    }
+
+    // 날짜 그리드
+    const selDay = selMv < 0.5 ? DAY_A : DAY_B;
+    const settled = selIn > 0.5 && (selMv < 0.15 || selMv > 0.85);
+    for (let d = 1; d <= DAYS; d++) {
+      const col = (d - 1) % 7;
+      let color = C.text;
+      if (variant === 0 && col === 0) color = C.danger;
+      if (variant === 1 && (col === 0 || col === 6)) color = C.sub;
+      if (d === selDay && settled) color = C.bg;
+      label(String(d), cellX(d), cellY(d) + 0.5,
+        (d === selDay && settled ? '700' : '500') + ' 12px ' + (variant === 0 ? FONT_KR : FONT_MONO),
+        color, 'center');
+      // CSS Module 쪽만 일정 점 표시 (UI는 비슷하지만 구현이 다름)
+      if (variant === 1 && (d === 5 || d === 14 || d === 23)) {
+        ctx.fillStyle = C.ok;
+        ctx.beginPath();
+        ctx.arc(cellX(d), cellY(d) + 11, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  };
+
+  // ── 2. 비교 카드 (y 174..506) ──────────────────────────────────────────
+  const CARD_Y = 174, CARD_H = 332, CARD_W = 524;
+  const drawCard = (x, p, variant, titleText, b1, b2, path) => {
+    if (p <= 0) return;
+    const y = CARD_Y + (1 - p) * 14;
+    setA(p);
+    rr(x, y, CARD_W, CARD_H, 14, C.card, C.line, 1);
+
+    // 타이틀 행
+    label('RENDERED PREVIEW', x + CARD_W - 18, y + 24, '500 10px ' + FONT_MONO, C.sub, 'right');
+    label(titleText, x + 18, y + 24, fitFont(titleText, '600', 16, 12, FONT_KR, CARD_W - 36 - 130), C.text, 'left');
+
+    // 배지 행
+    const bw = pill(x + 18, y + 42, b1, C.active, 22, 11, false);
+    if (flagP > 0) {
+      setA(p * flagP);
+      pill(x + 18 + bw + 8 + (1 - flagP) * -6, y + 42, b2, C.wait, 22, 11, false);
+      setA(p);
+    }
+
+    // 캘린더 프리뷰
+    drawCalendar(x + 16, y + 74, CARD_W - 32, 220, variant);
+
+    // 경로
+    label(path, x + 18, y + 313, fitFont(path, '500', 12, 9, FONT_MONO, CARD_W - 36), C.sub, 'left');
+  };
+
+  drawCard(64, cardL, 0, '/orders · OrderCalendar', 'Tailwind', '개별 코드 · 중복 의심',
+    'src/app/orders/Calendar.tsx:18');
+  drawCard(692, cardR, 1, '/booking · SchedulePicker', 'CSS Module', '유사도 92%',
+    'src/components/SchedulePicker.module.css:1');
+
+  // ── 유사도 브리지 (x 600..680, y 310..370) ─────────────────────────────
+  const bridgeA = Math.min(cardL, cardR);
+  if (bridgeA > 0) {
+    setA(bridgeA);
+    const bx0 = 600, bx1 = 680, by = 340;
+    ctx.strokeStyle = C.line; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(bx0, by); ctx.lineTo(bx1, by); ctx.stroke();
+    if (lineP > 0) {
+      ctx.strokeStyle = C.wait;
+      ctx.beginPath(); ctx.moveTo(bx0, by); ctx.lineTo(bx0 + (bx1 - bx0) * lineP, by); ctx.stroke();
+    }
+    ctx.fillStyle = lineP > 0 ? C.wait : C.sub;
+    ctx.beginPath(); ctx.arc(bx0, by, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = lineP >= 1 ? C.wait : C.sub;
+    ctx.beginPath(); ctx.arc(bx1, by, 3, 0, Math.PI * 2); ctx.fill();
+
+    if (badgeP > 0) {
+      setA(bridgeA * badgeP);
+      const s = 0.85 + 0.15 * badgeP;
+      const w = 52 * s, h = 28 * s;
+      rr(640 - w / 2, by - h / 2, w, h, h / 2, C.card, C.wait, 1.5);
+      label(Math.round(92 * countP) + '%', 640, by + 0.5, '700 13px ' + FONT_MONO, C.wait, 'center');
+      label('유사도', 640, 317, '600 11px ' + FONT_KR, C.sub, 'center');
+      label('SIMILAR', 640, 363, '500 9px ' + FONT_MONO, C.sub, 'center');
+    }
+  }
+
+  // ── 3. 오탐 방지 안내 스트립 (y 520..574) ──────────────────────────────
+  if (stripP > 0) {
+    const sy = 520 + (1 - stripP) * 10;
+    setA(stripP);
+    rr(SAFE_X, sy, SAFE_W, 54, 12, C.card, C.line, 1);
+    rr(SAFE_X, sy + 12, 3, 30, 1.5, C.ok, null); // 좌측 에메랄드 포인트 바
+    const bw = pill(SAFE_X + 16, sy + 14, '✓ 공통 컴포넌트 · 래퍼 보호', C.ok, 26, 12, false);
+    const msg = '공통 컨테이너·클래스를 공유하거나 페이지별 다른 변수·함수를 바인딩한 요소는 중복 의심에서 자동 제외됩니다';
+    const mx = SAFE_X + 16 + bw + 14;
+    const maxW = SAFE_X + SAFE_W - 16 - mx;
+    label(msg, mx, sy + 27.5, fitFont(msg, '500', 14, 10, FONT_KR, maxW), C.text, 'left');
+  }
+
+  ctx.restore();
+
+  // ── 4. 무음 자막 ───────────────────────────────────────────────────────
+  drawSilentCaption(ctx, '디자인 소스', '각 페이지에 렌더링된 UI를 모아 비교하고 스타일 위치와 공통/중복 여부를 확인합니다', alpha * hT * out);
+}
+
+function renderScene5(ctx, localT, dur, alpha) {
+  ctx.save();
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  const C = {
+    bg: '#0d1016', card: '#141922', card2: '#1a202c', line: 'rgba(255,255,255,0.10)',
+    text: '#f1f5f9', sub: '#94a3b8', active: '#38bdf8', ok: '#34d399', wait: '#fbbf24', danger: '#f87171'
+  };
+  const endAt = (dur || 6) - 0.45;
+  const out = 1 - easeInOutCubic(clamp(subProgress(localT, endAt, 0.45), 0, 1));
+  const ga = (a) => { ctx.globalAlpha = Math.max(0, Math.min(1, alpha * a * out)); };
+  const matte = (x, y, w, h, r, fill, stroke) => {
+    drawRoundedRect(ctx, x, y, w, h, r);
+    ctx.fillStyle = fill; ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = stroke; ctx.stroke();
+  };
+
+  // ── 헤더 (y 92..154)
+  const hT = easeOutCubic(clamp(subProgress(localT, 0, 0.5), 0, 1));
+  const hy = (1 - hT) * 10;
+  ga(hT);
+  drawPillBadge(ctx, SAFE_X, 92 + hy, '06 · CORE VALUE', { bg: 'rgba(56,189,248,0.08)', border: 'rgba(56,189,248,0.45)', color: C.active, fontSize: 13 });
+  ctx.font = `600 13px ${FONT_KR}`;
+  const sumText = '외부 전송 0건 · 원본 수정 0줄';
+  const sumW = ctx.measureText(sumText).width + 28;
+  drawPillBadge(ctx, 1216 - sumW, 92 + hy, sumText, { bg: 'rgba(52,211,153,0.08)', border: 'rgba(52,211,153,0.45)', color: C.ok, fontSize: 13 });
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = C.text;
+  ctx.font = `700 30px ${FONT_KR}`;
+  ctx.fillText('Open View로 얻는 4가지 핵심 가치', SAFE_X, 152 + hy);
+
+  // ── 2×2 카드 (y 172..580)
+  const cards = [
+    { t: '즉각적 원인 파악', d: '파일 검색 없이 화면 요소에서 코드·SQL까지 한 번에 연결', c: C.active, m: '파일 검색 0회' },
+    { t: '동시성·오류 사전 차단', d: '2× Race 리플레이·FOR UPDATE·런타임 오류를 배포 전 검증', c: C.wait, m: '배포 전 검증' },
+    { t: '미사용 코드·환경변수 정리', d: 'dead code 탐지 및 실제 실행(관측됨) 여부 검증', c: C.sub, m: '관측됨' },
+    { t: '100% 로컬 · 자동 마스킹', d: '127.0.0.1 전용 실행, 비밀값·인증 헤더·쿠키 자동 마스킹', c: C.ok, m: '외부 전송 0건' }
+  ];
+  const gapX = 20, gapY = 16;
+  const cw = (1152 - gapX) / 2, ch = (408 - gapY) / 2;
+
+  cards.forEach((cd, i) => {
+    const x = SAFE_X + (i % 2) * (cw + gapX);
+    const st = 0.5 + i * 0.85;
+    const p = clamp(subProgress(localT, st, 0.6), 0, 1);
+    const e = easeOutCubic(p);
+    const demo = easeOutCubic(clamp(subProgress(localT, st + 0.35, 0.8), 0, 1));
+    const done = easeOutCubic(clamp(subProgress(localT, st + 0.95, 0.35), 0, 1));
+    const y = 172 + Math.floor(i / 2) * (ch + gapY) + (1 - e) * 12;
+    const base = Math.max(0.12 * hT, e);
+
+    ctx.save();
+    ctx.translate(x, y);
+    ga(base);
+    matte(0, 0, cw, ch, 12, C.card, C.line);
+
+    // 번호 배지
+    ctx.beginPath(); ctx.arc(38, 40, 14, 0, Math.PI * 2);
+    ctx.fillStyle = C.card2; ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = cd.c; ctx.stroke();
+    ctx.fillStyle = cd.c;
+    ctx.font = `700 14px ${FONT_MONO}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1), 38, 41);
+
+    // 제목 · 설명
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = C.text;
+    ctx.font = `700 20px ${FONT_KR}`;
+    ctx.fillText(cd.t, 64, 47);
+    drawTextBlock(ctx, cd.d, 64, 74, cw - 64 - 28, 21, { color: C.sub, font: `14px ${FONT_KR}`, align: 'left' });
+
+    // 구분 헤어라인
+    ctx.fillStyle = C.line;
+    ctx.fillRect(24, 116, cw - 48, 1);
+
+    // 미니 데모 (y 128..172)
+    ga(base * clamp(demo * 2, 0, 1));
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    if (i === 0) {
+      ctx.font = `13px ${FONT_MONO}`;
+      ctx.fillStyle = C.sub;
+      ctx.fillText('Button', 24, 148);
+      ctx.fillStyle = demo > 0.4 ? C.text : C.sub;
+      ctx.fillText('→ handler.ts', 84, 148);
+      ctx.fillStyle = demo > 0.8 ? C.active : C.sub;
+      ctx.fillText('→ SELECT …', 192, 148);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(24, 162, 300, 4);
+      ctx.fillStyle = C.active;
+      ctx.fillRect(24, 162, 300 * lerp(1, 0.18, demo), 4);
+    } else if (i === 1) {
+      const keys = ['lock', 'race', 'error'];
+      const cols = [C.wait, C.wait, C.danger];
+      let bx = 24;
+      keys.forEach((k, j) => {
+        const q = clamp(subProgress(localT, st + 0.5 + j * 0.25, 0.3), 0, 1);
+        const okNow = q > 0.5;
+        const label = (okNow ? '✓ ' : '') + k;
+        ctx.font = `600 12px ${FONT_KR}`;
+        const w = ctx.measureText('✓ ' + k).width + 28;
+        drawPillBadge(ctx, bx, 138, label, {
+          bg: C.card2,
+          border: okNow ? 'rgba(52,211,153,0.5)' : cols[j],
+          color: okNow ? C.ok : cols[j],
+          fontSize: 12
+        });
+        bx += w + 8;
+      });
+    } else if (i === 2) {
+      ctx.font = `13px ${FONT_MONO}`;
+      ctx.fillStyle = C.sub;
+      const dead = 'LEGACY_FLAG';
+      ctx.fillText(dead, 24, 158);
+      const dw = ctx.measureText(dead).width;
+      ctx.fillRect(24, 153, dw * demo, 1);
+      ctx.fillStyle = C.text;
+      const live = 'DATABASE_URL';
+      ctx.fillText(live, 24 + dw + 28, 158);
+      const lw = ctx.measureText(live).width;
+      if (demo > 0.6) {
+        drawPillBadge(ctx, 24 + dw + 28 + lw + 12, 140, '관측됨', { bg: 'rgba(52,211,153,0.08)', border: 'rgba(52,211,153,0.45)', color: C.ok, fontSize: 12 });
+      }
+    } else {
+      ctx.font = `13px ${FONT_MONO}`;
+      const s1 = 'DB_URL=postgres://***';
+      const s2 = 'SESSION=***';
+      const w1 = ctx.measureText(s1).width;
+      const w2 = ctx.measureText(s2).width;
+      ctx.fillStyle = C.text;
+      ctx.fillText(s1, 24, 154);
+      ctx.fillText(s2, 24 + w1 + 24, 154);
+      ctx.fillStyle = C.ok;
+      ctx.fillRect(24, 164, (w1 + 24 + w2) * demo, 2);
+    }
+
+    // 상태 뱃지 (우하단)
+    ga(base);
+    ctx.font = `600 12px ${FONT_KR}`;
+    const mw = ctx.measureText(cd.m).width + 28;
+    drawPillBadge(ctx, cw - 24 - mw, 138, cd.m, { bg: C.card2, border: C.line, color: cd.c === C.sub ? C.text : cd.c, fontSize: 12 });
+
+    // 검증 완료 체크 (우상단)
+    if (done > 0) {
+      ga(base * done);
+      ctx.beginPath(); ctx.arc(cw - 34, 40, 11, 0, Math.PI * 2);
+      ctx.lineWidth = 1.5; ctx.strokeStyle = C.ok; ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cw - 39, 40); ctx.lineTo(cw - 35.5, 44); ctx.lineTo(cw - 29, 36);
+      ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+    }
+    ctx.restore();
+  });
+
+  ctx.restore();
+  drawSilentCaption(ctx, '핵심 가치', '디버깅 시간 단축, 동시성·오류 사전 차단, 미사용 코드 정리까지 100% 로컬에서 해결합니다', alpha * hT * out);
+}
+
+function renderScene6(ctx, localT, dur, alpha) {
+  ctx.save();
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  const C = {
+    bg: '#0d1016', card: '#141922', card2: '#1a202c', line: 'rgba(255,255,255,0.10)',
+    text: '#f1f5f9', sub: '#94a3b8', active: '#38bdf8', ok: '#34d399', wait: '#fbbf24'
+  };
+  const total = dur || 6;
+  const fade = easeInOutCubic(clamp(subProgress(localT, total - 0.8, 0.8), 0, 1));
+  const ga = (a) => { ctx.globalAlpha = Math.max(0, Math.min(1, alpha * a * (1 - fade))); };
+  const matte = (x, y, w, h, r, fill, stroke) => {
+    drawRoundedRect(ctx, x, y, w, h, r);
+    ctx.fillStyle = fill; ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = stroke; ctx.stroke();
+  };
+  const cx = W / 2;
+
+  // ── 브랜드 락업 (y 100..190)
+  const lp = easeOutCubic(clamp(subProgress(localT, 0, 0.6), 0, 1));
+  const ly = 128 + (1 - lp) * 10;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.font = `800 44px ${FONT_KR}`;
+  const word = 'Open View';
+  const wordW = ctx.measureText(word).width;
+  const verW = 78;
+  const lockW = 52 + 16 + wordW + 16 + verW;
+  const lx = cx - lockW / 2;
+
+  ga(lp);
+  ctx.beginPath(); ctx.arc(lx + 26, ly, 22, 0, Math.PI * 2);
+  ctx.lineWidth = 3; ctx.strokeStyle = C.active; ctx.stroke();
+  ctx.beginPath(); ctx.arc(lx + 26, ly, 8, 0, Math.PI * 2);
+  ctx.fillStyle = C.active; ctx.fill();
+
+  ctx.fillStyle = C.text;
+  ctx.font = `800 44px ${FONT_KR}`;
+  ctx.fillText(word, lx + 68, ly + 2);
+
+  const vp = easeOutCubic(clamp(subProgress(localT, 0.4, 0.4), 0, 1));
+  ga(vp);
+  drawPillBadge(ctx, lx + 68 + wordW + 16, ly - 14, 'v0.5.0', { bg: 'rgba(56,189,248,0.08)', border: 'rgba(56,189,248,0.45)', color: C.active, fontSize: 15 });
+
+  ga(lp);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = C.sub;
+  ctx.font = `500 18px ${FONT_KR}`;
+  ctx.fillText('화면에서 코드 · API · DB 트랜잭션까지 한눈에 — 시작 방법은 두 가지', cx, 180);
+
+  // ── 시작 방법 카드 2개
+  const bw = 960, bh = 106, bx = cx - bw / 2;
+  const methods = [
+    {
+      y: 208, start: 0.9, color: C.active,
+      label: 'AI 채팅 요청:',
+      hint: '설치  /plugin install open-view --marketplace gugu9999gu/open-view',
+      hintMono: true,
+      prefix: '›', value: '"이 프로젝트 폴더 Open View로 띄워줘"',
+      font: `500 16px ${FONT_KR}`
+    },
+    {
+      y: 346, start: 2.3, color: C.ok,
+      label: 'CLI 직접 실행:',
+      hint: '작업 중인 웹 프로젝트 폴더 경로만 지정',
+      hintMono: false,
+      prefix: '$', value: 'node scripts/launch.mjs --project <프로젝트_폴더>',
+      font: `15px ${FONT_MONO}`
+    }
+  ];
+
+  methods.forEach((m, i) => {
+    const cp = easeOutCubic(clamp(subProgress(localT, m.start, 0.45), 0, 1));
+    const typeT = clamp(subProgress(localT, m.start + 0.3, 1.0), 0, 1);
+    const typing = typeT > 0 && typeT < 1;
+    const y = m.y + (1 - cp) * 12;
+
+    ga(cp);
+    matte(bx, y, bw, bh, 12, C.card, typing ? 'rgba(56,189,248,0.55)' : C.line);
+
+    // 번호 배지
+    ctx.beginPath(); ctx.arc(bx + 36, y + 30, 13, 0, Math.PI * 2);
+    ctx.fillStyle = C.card2; ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = m.color; ctx.stroke();
+    ctx.fillStyle = m.color;
+    ctx.font = `700 14px ${FONT_MONO}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1), bx + 36, y + 31);
+
+    // 라벨 · 힌트
+    ctx.textAlign = 'left';
+    ctx.fillStyle = C.text;
+    ctx.font = `700 17px ${FONT_KR}`;
+    ctx.fillText(m.label, bx + 60, y + 31);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = C.sub;
+    ctx.font = m.hintMono ? `12px ${FONT_MONO}` : `500 13px ${FONT_KR}`;
+    ctx.fillText(m.hint, bx + bw - 24, y + 31);
+
+    // 입력 필드
+    matte(bx + 24, y + 54, bw - 48, 38, 8, C.bg, C.line);
+    ctx.textAlign = 'left';
+    ctx.font = `15px ${FONT_MONO}`;
+    ctx.fillStyle = m.color;
+    ctx.fillText(m.prefix, bx + 40, y + 74);
+    const n = Math.floor(m.value.length * typeT);
+    const shown = m.value.slice(0, n);
+    ctx.font = m.font;
+    ctx.fillStyle = C.text;
+    ctx.fillText(shown, bx + 62, y + 74);
+    if (typing && Math.floor(localT * 3) % 2 === 0) {
+      ctx.fillStyle = C.text;
+      ctx.fillRect(bx + 64 + ctx.measureText(shown).width, y + 65, 8, 18);
+    }
+    if (typeT >= 1) {
+      const dq = easeOutCubic(clamp(subProgress(localT, m.start + 1.3, 0.3), 0, 1));
+      ga(cp * dq);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = C.ok;
+      ctx.font = `600 13px ${FONT_KR}`;
+      ctx.fillText(i === 0 ? '✓ 에이전트가 실행' : '✓ 로컬에서 실행', bx + bw - 40, y + 74);
+    }
+  });
+
+  // 두 방법 사이 "또는"
+  const orP = easeOutCubic(clamp(subProgress(localT, 2.1, 0.4), 0, 1));
+  ga(orP);
+  ctx.fillStyle = C.line;
+  ctx.fillRect(bx + 24, 330, bw / 2 - 60, 1);
+  ctx.fillRect(cx + 36, 330, bw / 2 - 60, 1);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = C.sub;
+  ctx.font = `600 13px ${FONT_KR}`;
+  ctx.fillText('또는', cx, 330);
+
+  // ── 신뢰 뱃지 (y 478..510)
+  const badges = ['127.0.0.1 로컬 전용', '외부 전송 0건', '원본 코드 수정 0줄'];
+  ctx.font = `600 14px ${FONT_KR}`;
+  const ws = badges.map((b) => ctx.measureText('✓ ' + b).width + 30);
+  let x = cx - (ws.reduce((a, b) => a + b, 0) + 24) / 2;
+  badges.forEach((b, i) => {
+    const q = easeOutCubic(clamp(subProgress(localT, 3.7 + i * 0.12, 0.4), 0, 1));
+    ga(q);
+    drawPillBadge(ctx, x, 478 + (1 - q) * 8, '✓ ' + b, { bg: 'rgba(52,211,153,0.08)', border: 'rgba(52,211,153,0.45)', color: C.ok, fontSize: 14 });
+    x += ws[i] + 12;
+  });
+
+  // ── 태그라인 (y ~552)
+  const tp = easeOutCubic(clamp(subProgress(localT, 4.1, 0.5), 0, 1));
+  ga(tp);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = C.text;
+  ctx.font = `500 20px ${FONT_KR}`;
+  ctx.fillText('보이지 않던 실행 흐름을, 로컬에서 안전하게.', cx, 552);
+
+  ctx.restore();
+  drawSilentCaption(ctx, '지금 시작', '작업 중인 프로젝트 폴더를 첨부해 AI에게 요청하거나 CLI로 실행해 지금 바로 시작해 보세요', alpha * lp * (1 - fade));
+}
+
+/* 씬 미주입 시에도 문서가 자립 동작하도록 하는 기본 씬 (renderSceneN이 정의되면 그쪽이 우선) */
+const FALLBACK_SCENES = [
+  { badge: '언제', title: '코드 흐름을 눈으로 확인하고 싶을 때', caption: '웹 프로젝트의 구조와 흐름을 한 화면에서 확인해야 할 때 Open View를 엽니다.',
+    rows: [{ t: '프로젝트 구조가 한눈에 들어오지 않을 때' }, { t: '요청이 어디로 흘러가는지 따라가야 할 때' }, { t: '수정 전에 영향 범위를 확인하고 싶을 때' }] },
+  { badge: '어떻게', title: '시작 방법은 두 가지', caption: '프로젝트 폴더를 지정해 직접 실행하거나, AI 에이전트에게 자연어로 요청하면 됩니다.',
+    rows: [{ t: '웹 프로젝트 폴더를 첨부/지정해 실행', code: 'node scripts/launch.mjs --project <내_프로젝트_폴더>' }, { t: 'AI 에이전트에게 자연어로 요청', code: '"이 프로젝트 Open View로 띄워줘"' }] },
+  { badge: 'Hover·흐름', title: '요소에 Hover하면 연결된 흐름이 보입니다', caption: '마우스를 올린 요소와 연결된 흐름만 강조되어, 클릭 없이 경로를 따라갈 수 있습니다.',
+    rows: [{ t: '요소 위에 마우스를 올립니다' }, { t: '연결된 흐름이 강조됩니다' }, { t: '경로를 따라 다음 단계를 확인합니다' }] },
+  { badge: 'DB·Race', title: 'DB 접근과 Race 지점 확인', caption: 'DB에 닿는 지점과 동시 실행으로 충돌할 수 있는 지점을 구분해 확인합니다.',
+    rows: [{ t: 'DB 접근 지점 확인', color: C.active }, { t: '대기·잠금 구간 확인', color: C.wait }, { t: '경쟁 위험 지점 확인', color: C.danger }] },
+  { badge: '디자인', title: '흩어진 UI 디자인 소스를 한눈에', caption: '페이지별 렌더링 UI와 스타일 출처, 공통/중복 구현 여부를 확인합니다.',
+    rows: [{ t: '페이지별 UI 실제 모습 렌더링', color: C.active }, { t: 'Tailwind · CSS Module · Global CSS 출처 확인', color: C.active }, { t: '공통 컴포넌트·변수 차이 오탐 제외', color: C.ok }] },
+  { badge: '가치', title: '읽는 시간을 줄이고, 확인은 확실하게', caption: '코드를 전부 읽지 않아도 구조와 위험 지점을 먼저 파악하고 작업을 시작할 수 있습니다.',
+    rows: [{ t: '구조 파악 시간 단축', color: C.ok }, { t: '수정 전 영향 범위 확인', color: C.ok }, { t: '팀과 같은 화면으로 설명', color: C.ok }] },
+  { badge: '시작', title: '지금 바로 시작하기', caption: '폴더를 지정해 실행하거나, 에이전트에 플러그인을 설치하고 자연어로 요청하세요.',
+    rows: [{ t: '웹 프로젝트 폴더를 첨부/지정해 실행', code: 'node scripts/launch.mjs --project <내_프로젝트_폴더>' }, { t: 'AI 에이전트에게 요청 · 플러그인 설치', code: '/plugin install open-view --marketplace gugu9999gu/open-view' }] }
+];
+function makeFallbackScene(i) {
+  const d = FALLBACK_SCENES[i], NUM = ['①', '②', '③', '④'];
+  return function (ctx, t, dur, alpha) {
+    const head = easeOutCubic(subProgress(t, 0.05, 0.5));
+    ctx.save();
+    ctx.globalAlpha *= head;
+    drawPillBadge(ctx, SAFE_X, 100 + (1 - head) * 8, d.badge);
+    ctx.font = `700 38px ${FONT_KR}`;
+    ctx.fillStyle = C.text; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(d.title, SAFE_X, 146 + (1 - head) * 8);
+    ctx.restore();
+
+    const rowH = d.rows.some(r => r.code) ? 112 : 76, gap = 16, y0 = 230;
+    d.rows.forEach((r, k) => {
+      const p = easeOutCubic(subProgress(t, 0.45 + k * 0.28, 0.55));
+      if (p <= 0) return;
+      const y = y0 + k * (rowH + gap) + (1 - p) * 12, col = r.color || C.active;
+      ctx.save();
+      ctx.globalAlpha *= p;
+      drawGlassCard(ctx, SAFE_X, y, SAFE_W, rowH, 10, { bg: C.surface });
+      ctx.fillStyle = col;
+      ctx.fillRect(SAFE_X, y + 14, 2, rowH - 28);
+      ctx.font = `700 24px ${FONT_KR}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(NUM[k], SAFE_X + 24, y + (r.code ? 34 : rowH / 2));
+      ctx.font = `600 20px ${FONT_KR}`;
+      ctx.fillStyle = C.text;
+      ctx.fillText(r.t, SAFE_X + 64, y + (r.code ? 34 : rowH / 2) + 1);
+      if (r.code) {
+        drawGlassCard(ctx, SAFE_X + 64, y + 60, SAFE_W - 88, 36, 6, { bg: C.surfaceHi });
+        ctx.font = `500 15px ${FONT_MONO}`;
+        ctx.fillStyle = C.sub;
+        ctx.fillText(r.code, SAFE_X + 80, y + 78.5);
+      }
+      // 진행 화살표 (다음 단계가 있을 때)
+      if (k < d.rows.length - 1) {
+        const ax = SAFE_X + 36, ay = y + rowH + gap / 2;
+        ctx.strokeStyle = C.sub; ctx.lineWidth = 1.5; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(ax - 4, ay - 2); ctx.lineTo(ax, ay + 2); ctx.lineTo(ax + 4, ay - 2); ctx.stroke();
+      }
+      ctx.restore();
+    });
+    drawSilentCaption(ctx, `${String(i + 1).padStart(2, '0')} ${d.badge}`, d.caption, easeOutCubic(subProgress(t, 0.2, 0.45)));
+  };
+}
+
+window.MOTION_META = { durationSec: 42, fps: 60, width: 1280, height: 720, scenes: [ { id:'when', startSec:0, endSec:5, label:'언제' }, { id:'how', startSec:5, endSec:11, label:'어떻게' }, { id:'hover', startSec:11, endSec:18, label:'Hover·흐름' }, { id:'db', startSec:18, endSec:25, label:'DB·Race' }, { id:'design', startSec:25, endSec:31, label:'디자인' }, { id:'value', startSec:31, endSec:37, label:'가치' }, { id:'outro', startSec:37, endSec:42, label:'시작' } ] };
+const RENDERERS = [
+  typeof renderScene0 === 'function' ? renderScene0 : makeFallbackScene(0),
+  typeof renderScene1 === 'function' ? renderScene1 : makeFallbackScene(1),
+  typeof renderScene2 === 'function' ? renderScene2 : makeFallbackScene(2),
+  typeof renderScene3 === 'function' ? renderScene3 : makeFallbackScene(3),
+  typeof renderScene4 === 'function' ? renderScene4 : makeFallbackScene(4),
+  typeof renderScene5 === 'function' ? renderScene5 : makeFallbackScene(5),
+  typeof renderScene6 === 'function' ? renderScene6 : makeFallbackScene(6)
+];
+const XFADE = 0.35;
+function sceneIndexAt(t) {
+  const sc = window.MOTION_META.scenes;
+  for (let i = sc.length - 1; i >= 0; i--) if (t >= sc[i].startSec) return i;
+  return 0;
+}
+function drawSceneLayer(i, t, alpha, dx) {
+  const s = window.MOTION_META.scenes[i];
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(dx, 0);
+  try { RENDERERS[i](ctx, Math.max(0, t - s.startSec), s.endSec - s.startSec, alpha); }
+  catch (e) { console.error(e); }
+  ctx.restore();
+}
+window.renderFrame = function (timeSec) {
+  const t = clamp(Number(timeSec) || 0, 0, 42);
+  const sc = window.MOTION_META.scenes;
+  const idx = sceneIndexAt(t);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  drawBackground(ctx, t);
+  const since = t - sc[idx].startSec;
+  if (idx > 0 && since < XFADE) {
+    const p = easeInOutCubic(since / XFADE);
+    drawSceneLayer(idx - 1, Math.min(t, sc[idx - 1].endSec), 1 - p, -16 * p);
+    drawSceneLayer(idx, t, p, 16 * (1 - p));
+  } else drawSceneLayer(idx, t, 1, 0);
+  drawHUD(ctx, t, idx);
+  ctx.restore();
+};
+
+(function () {
+  const capture = new URLSearchParams(location.search).get('capture') === '1';
+  const playBtn = document.getElementById('play'), seek = document.getElementById('seek'), timeEl = document.getElementById('time');
+  let t = 0, playing = !capture, last = null;
+  function show() { window.renderFrame(t); seek.value = t; timeEl.textContent = t.toFixed(2) + 's'; }
+  if (capture) { document.body.classList.add('capture'); show(); return; }
+  const ch = document.getElementById('chapters');
+  window.MOTION_META.scenes.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.textContent = `${i + 1}. ${s.label}`;
+    b.style.marginRight = '4px';
+    b.onclick = () => { t = s.startSec; last = null; show(); };
+    ch.appendChild(b);
+  });
+  playBtn.onclick = () => { playing = !playing; playBtn.textContent = playing ? '❚❚' : '▶'; last = null; };
+  seek.oninput = () => { t = parseFloat(seek.value); last = null; show(); };
+  function loop(now) {
+    if (playing) {
+      // 탭 복귀 시 큰 점프 방지: 프레임 델타 상한 100ms
+      if (last !== null) { t += Math.min(0.1, (now - last) / 1000); if (t >= 42) t = 0; }
+      last = now;
+      show();
+    }
+    requestAnimationFrame(loop);
+  }
+  show();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

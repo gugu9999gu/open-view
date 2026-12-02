@@ -4,9 +4,20 @@
 
 ## 시연 영상 · 동작 미리보기
 
+### 사용 가이드 모션 그래픽 (42초 · 60fps · 무음 자막 포함)
+
+![Open View 사용 가이드 모션 그래픽](docs/media/open-view-guide-motion.gif)
+
+- [사용 가이드 HD 영상 (1280×720 · 60fps · 7씬 MP4)](docs/media/open-view-guide-motion.mp4) · [인터랙티브 웹 플레이어 (`docs/guide-motion.html`)](docs/guide-motion.html)
+- **언제 쓰나요**: 화면 요소의 코드 위치를 못 찾을 때, 클릭 뒤 API·DB 흐름이 안 보일 때, 동시 요청 충돌·런타임 오류가 의심될 때
+- **어떻게 시작하나요**: 작업 중인 웹 프로젝트 폴더를 첨부해 AI에게 `"Open View로 띄워줘"` 요청하거나 `node scripts/launch.mjs --project <프로젝트_폴더>` 실행 (원본 코드 수정 0줄)
+- **얻는 가치**: 디버깅 시간 단축, 동시성(`FOR UPDATE`)·오류 사전 차단, 미사용 코드·환경변수(`관측됨`) 정리, `127.0.0.1` 100% 로컬 마스킹
+
+### 실제 스튜디오 동작 시연 (PulseSeat 연동 녹화)
+
 ![Open View 시연 미리보기](docs/media/open-view-demo.gif)
 
-- [전체 HD 가이드 영상 보기 (MP4 · 1440×900)](docs/media/open-view-demo.mp4)
+- [전체 HD 스튜디오 시연 영상 보기 (MP4 · 1440×900)](docs/media/open-view-demo.mp4)
 
 | 구간 | 시연 내용 |
 | --- | --- |
@@ -79,6 +90,7 @@ Live dev server: http://127.0.0.1:3000 (proxied at http://127.0.0.1:52811)
 - **왼쪽 화면**의 버튼·입력칸·글자에 마우스를 올리면 그 요소의 소스 파일과 줄, 연결된 핸들러가 보입니다.
 - 버튼을 누르면 **실행 경로 요약**에 실제로 거친 단계(핸들러 → API → 서버 → DB)가 결과(응답 코드, COMMIT/ROLLBACK)와 함께 나옵니다.
 - **블루프린트** 탭의 `실행 재생`을 누르면 그 과정을 순서대로 다시 보여 줍니다.
+- **디자인 소스** 탭에서 페이지별로 실제 렌더링된 UI 요소(캘린더·카드·필터·테이블·모달 등)를 모아 보고, `Tailwind`·`CSS Module`·`Global CSS`·`Inline` 스타일 출처와 **공통 컴포넌트 vs 개별 중복 구현**을 나란히 비교합니다.
 - **미사용 코드** 탭에서 어디서도 쓰이지 않는 함수·파일을, **언어** 탭에서 프로젝트 언어 비율을 확인합니다.
 
 ### 5단계. 끄기
@@ -153,6 +165,8 @@ Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰�
 - **환경변수 · DB 트랜잭션**: `.env*` 파일 존재 여부와 DB URL(`postgres://***@host/db`, `***.supabase.co`)을 마스킹해 표시하고, 동시 `POST/PUT/PATCH/DELETE` 요청 중첩(Race) 및 `BEGIN` / `FOR UPDATE` / `COMMIT` 스윔레인을 추적합니다.
 - **실행 경로 요약**: 호버·클릭한 요소가 실제로 거치는 단계만 보여 줍니다(텍스트 3단계, 입력칸 3단계, 저장 버튼 7단계 등). 클릭한 경로에는 응답 코드·소요 시간·COMMIT/ROLLBACK이 붙습니다.
 - **블루프린트 실행 재생**: 경로 노드에 실행 순번과 방향 화살표를 표시하고, `실행 재생`으로 단계 순서대로 움직임을 재생합니다. 노드를 선택하면 연결된 화면 요소가 왼쪽 페이지에서 강조됩니다.
+- **디자인 소스 허브**: 방문한 페이지의 실제 렌더링된 UI 스냅샷을 샌드박스(`iframe sandbox=""`)로 모아 보여 주고, 스타일 출처(`Tailwind` · `CSS Module` · `Global CSS` · `Inline` · `:root` CSS 변수)와 위치(`파일:줄`)를 표시합니다.
+  - **중복 오탐 방지**: 페이지마다 서로 다른 변수·함수·핸들러를 바인딩하는 공통 컨테이너·클래스나 공통 컴포넌트/래퍼(`shared`, `shared-wrapper`)는 중복 의심으로 판정하지 않으며, 서로 다른 파일에서 유사한 마크업과 스타일을 새로 복제한 개별 구현(`duplicate`)만 구분해 나란히 비교할 수 있습니다.
 - **미사용 코드**: 어디에서도 호출·참조·import되지 않는 함수·컴포넌트·클래스·파일을 찾습니다(코드를 실행하지 않는 정적 분석).
 - **언어 구성**: 프로젝트의 언어별 비율(%)과 각 언어에 대한 Open View 지원 수준을 보여 줍니다.
 
@@ -200,9 +214,9 @@ Studio에서의 클릭·입력은 대상 앱에 그대로 전달됩니다. 대�
 <!-- leerness:project-readme:start -->
 ## Leerness Project Harness
 
-이 프로젝트는 Leerness v2.0.0 하네스를 사용합니다. 호스트 에이전트의 계획·검토·테스트 도구를 재사용합니다. `leerness handoff`·`leerness check`·`leerness audit`·`leerness session close`는 관련이 있거나 명시적으로 선택했거나 적용되는 현재 사용자·프로젝트 규칙이 요구할 때만 사용합니다. 완료 주장에는 실제 근거가 필요하며 명령과 쓰기는 해당 범위의 승인이 필요합니다.
+이 프로젝트는 Leerness v2.1.0 하네스를 사용합니다. 호스트 에이전트의 계획·검토·테스트 도구를 재사용합니다. `leerness handoff`·`leerness check`·`leerness audit`·`leerness session close`는 관련이 있거나 명시적으로 선택했거나 적용되는 현재 사용자·프로젝트 규칙이 요구할 때만 사용합니다. 완료 주장에는 실제 근거가 필요하며 명령과 쓰기는 해당 범위의 승인이 필요합니다.
 
-### 정체성 — AI 에이전트 운영 레이어 (UR-0030)
+### 정체성 — AI 에이전트 운영 레이어
 
 Leerness 는 **실행기/코딩 에이전트가 아니라**, 어떤 AI 코딩 에이전트(Claude Code · Codex · Cursor · Goose 등) 위에도 얹는 **범용 운영 레이어**입니다. 5개 공통 계층을 제공합니다:
 
@@ -237,7 +251,7 @@ leerness task add "T-9999 작업 제목"
 leerness task list --json
 # Decisions
 leerness decision add "결정 제목" --reason "이유"
-leerness decision list --query "키워드"   # 1.9.139
+leerness decision list --query "키워드"
 # Rules (영구 자연어 룰)
 leerness rule add "매 commit마다 changelog 갱신" --trigger every-commit
 leerness rule list
@@ -246,15 +260,15 @@ leerness plan add "M-XXXX 계획" --next "다음 단계"
 leerness plan list
 # Lessons (영구 교훈)
 leerness lesson save "교훈 본문" --tag perf
-leerness lesson list --query "키워드"     # 1.9.139
-# DELETE → RESTORE (1.9.126~128)
-leerness memory archive list . --query "키워드"   # 1.9.138
+leerness lesson list --query "키워드"
+# DELETE → RESTORE
+leerness memory archive list . --query "키워드"
 leerness memory restore decision <date|title>
 ```
 
 ### MCP server (외부 AI 통합)
 
-Leerness v2.0.0는 stdio JSON-RPC MCP server를 내장합니다 — Claude Code · Cursor · Codex CLI 등 외부 AI에 **104개 도구**를 노출:
+Leerness v2.1.0는 stdio JSON-RPC MCP server를 내장합니다 — Claude Code · Cursor · Codex CLI 등 외부 AI에 **104개 도구**를 노출:
 
 ```jsonc
 // 카테고리별
@@ -263,7 +277,7 @@ Leerness v2.0.0는 stdio JSON-RPC MCP server를 내장합니다 — Claude Code 
 // • Memory WRITE: task_add / decision_add / lesson_save / plan_add / rule_add
 // • Memory DELETE: task_drop / decision_drop / lesson_drop / plan_remove / rule_remove
 // • Skill: skill_match / skill_list / skill_search / skill_info / skill_suggest
-// • Insight: lessons / lessons_auto / brainstorm / retro / benchmark / lazy_detect
+// • Insight: lessons / brainstorm / retro / benchmark / lazy_detect
 // • Workflow: session_close / agents_list / task_export / env_check / usage_stats / reuse_map / whats_new
 
 // MCP server 실행: leerness mcp serve
@@ -275,7 +289,7 @@ Leerness v2.0.0는 stdio JSON-RPC MCP server를 내장합니다 — Claude Code 
 `<<autonomous-loop-dynamic>>` 신호는 적용되는 현재 규칙 안에서 범위가 정해진 개발 반복을 요청할 수 있습니다.
 관련 변경과 실제 테스트를 선택합니다. 신호·테스트 통과·session close는 배포 승인이 아니며, npm 게시·Git 태그·main push·다음 라운드 예약은 해당 작업과 대상을 명시한 승인이 필요합니다.
 
-현재 사용 중인 하네스 버전: **2.0.0**. 공개 릴리스 여부는 공개 저장소의 태그와 배포 기록에서 별도로 확인합니다.
+현재 사용 중인 하네스 버전: **2.1.0**.
 
 ### 성능 가이드
 
@@ -313,9 +327,8 @@ leerness release pack --close --auto-main-push
 - `.leerness/session-handoff.md`: 다음 세션 인수인계 (자동 작성)
 - `.leerness/lessons.md` / `decisions.md` / `rules.md`: 영구 메모리 (5 surface)
 
-Last synced by Leerness v2.0.0: 2026-12-01
+Last synced by Leerness v2.1.0: 2026-12-02
 <!-- leerness:project-readme:end -->
-
 ## 라이선스
 
 [MIT](LICENSE)

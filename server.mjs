@@ -8,6 +8,7 @@ import { readProjectSource, inspectEnvMetadata } from './lib/source-reader.mjs';
 import { TraceHub } from './lib/trace-hub.mjs';
 import { createTargetProxy, isLoopbackTarget } from './lib/proxy.mjs';
 import { resolveStackFrames } from './lib/sourcemap.mjs';
+import { scanDesignSources } from './lib/design-scanner.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -83,6 +84,9 @@ export function createServer({
   let scanPromise = null;
   let lastGraph = null;
   let graphSeq = 0;
+  let designCache = null;
+  let designPromise = null;
+  let designSeq = 0;
   let proxyInstance = null;
   let activeTargetUrl = targetUrl || null;
   let activeProxyInfo = null;
@@ -111,6 +115,27 @@ export function createServer({
         });
     }
     return scanPromise;
+  }
+
+  async function ensureDesignSources(force = false) {
+    const snapshots = traceHub.getDesignSnapshots();
+    if (!force && designCache && designCache._snapKey === snapshots.map((s) => `${s.route}:${s.capturedAt}`).join('|')) {
+      return designCache;
+    }
+    if (!designPromise || force) {
+      const seq = ++designSeq;
+      const snapKey = snapshots.map((s) => `${s.route}:${s.capturedAt}`).join('|');
+      designPromise = scanDesignSources(project, snapshots)
+        .then((res) => {
+          res._snapKey = snapKey;
+          if (seq === designSeq) designCache = res;
+          return designCache || res;
+        })
+        .finally(() => {
+          designPromise = null;
+        });
+    }
+    return designPromise;
   }
 
   function currentPort() {
@@ -238,6 +263,10 @@ export function createServer({
             const refresh = url.searchParams.get('refresh') === '1';
             return send(200, await ensureGraph(refresh));
           }
+          if (url.pathname === '/api/design-sources') {
+            const refresh = url.searchParams.get('refresh') === '1';
+            return send(200, await ensureDesignSources(refresh));
+          }
           if (url.pathname === '/api/config') {
             return send(200, currentConfigPayload());
           }
@@ -275,6 +304,12 @@ export function createServer({
             const evt = traceHub.recordEvent(body);
             return send(200, { ok: true, event: evt });
           }
+          if (url.pathname === '/api/design-snapshots') {
+            const body = await readJsonBody(req, 256 * 1024);
+            const resSnap = traceHub.recordDesignSnapshot(body);
+            designCache = null;
+            return send(200, { ok: true, snapshot: resSnap });
+          }
           if (url.pathname === '/api/target') {
             const body = await readJsonBody(req);
             const nextTarget = body?.targetUrl ? String(body.targetUrl).trim() : null;
@@ -283,6 +318,7 @@ export function createServer({
           }
           if (url.pathname === '/api/traces/reset') {
             traceHub.clear();
+            designCache = null;
             proxyInstance?.clearReplayCache?.();
             return send(200, { ok: true });
           }

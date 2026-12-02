@@ -1,7 +1,10 @@
-# 구현 상태 — 0.3 (Next Stage + Unslop Graphite Studio + Zero-Mod Preload DB)
+# 구현 상태 — 0.5 (디자인 소스 허브 + Unslop Graphite Studio + Zero-Mod Preload DB)
 
 ## 구현된 것
 
+- **디자인 소스 허브 (`lib/design-scanner.mjs`, `lib/trace-hub.mjs`, `lib/proxy.mjs`, `GET /api/design-sources`, `POST /api/design-snapshots`)**:
+  - `src`/`app`/`pages`/`components`/`styles` 우선 스캔과 백업 디렉터리(`*.bak*` 등) 자동 제외, `CSS Module` · `Global CSS` · `Tailwind` · `Inline` · CSS 변수(`:root`) 정적 추출 및 프록시 페이지의 실시간 계산 스타일 포함 안전 HTML 스냅샷(`iframe sandbox="" srcdoc` 렌더링, `<script>`/`on*`/`javascript:`/PII·입력값 마스킹) 병합.
+  - 공통 컴포넌트(`shared`)·공통 래퍼(`shared-wrapper`)·일반 레이아웃 컨테이너와 페이지별 다른 변수/함수/핸들러 바인딩은 중복 의심에서 자동 제외하고, 서로 다른 파일의 실질적 중복 구현(`duplicate`)만 유사도(%)·`나란히 비교`·`화면 강조`·`소스 보기`로 제공.
 - **TS/JS/JSX AST 정적 및 증분 스캔 (`lib/scanner.mjs`)**:
   - `src`/`app`/`pages`/`components`/`lib`/`server`/`api` 우선 스캔(기본 2,500파일), 빌드/배포 산출물(`out`, `_deploy`, `_migration-evidence`, `.firebase`, `functions/lib` 등) 제외, 상한 또는 깊이 제한(20단계) 도달 시 상단 배지(`#coverage-trunc-warn`) 표시.
   - 상대 import(`import './x.js'` → `.ts`/`.tsx`/`.mts`/`.cts` 매핑 포함) 및 `tsconfig.json` / `jsconfig.json` `extends`·`compilerOptions.paths`(`@/*`) 해석.
@@ -36,7 +39,10 @@ Three.js/WebGL/게임엔진 3D 장면 추적, 순수 ESM `import` 그래프만 �
 
 ## 검증 범위
 
-- `npm test` (`test/exec-path.test.mjs`, `test/launch.test.mjs`, `test/next-stage.test.mjs`, `test/scanner.test.mjs`, `test/server-proxy.test.mjs`, `test/trust-fixes.test.mjs`, `test/unused.test.mjs`, `test/fable-audit-fixes.test.mjs`): 전체 **31건 통과** (`0` 실패). Claude Fable 5.2 API 전수조사에서 도출된 P1·P2 보안/마스킹(DOM XSS, 폼·초과 JSON·커스텀 헤더·자격증명 JSON·`#` 비밀번호 마스킹, `ov_session` 쿠키 스트립), 레이스 정탐/철회(비2xx/499 abort, `envKey` 비마스킹 보존, 읽기/쓰기 메서드 구분, 원격 구간 교차 및 `queryHash` 키, `race-alert` SSE 실시간 갱신), `fetch(URL)` 교차 출처 브리지 VM 실행 검증, 증분 스캔·TS-ESM 확장자 매핑·오버레이 해소 회귀 테스트 포함.
+- `npm test` (`test/exec-path.test.mjs`, `test/launch.test.mjs`, `test/next-stage.test.mjs`, `test/scanner.test.mjs`, `test/server-proxy.test.mjs`, `test/trust-fixes.test.mjs`, `test/unused.test.mjs`, `test/fable-audit-fixes.test.mjs`, `test/design-sources.test.mjs`): 전체 **35건 통과** (`0` 실패). Claude Fable 5.2 API 전수조사 회귀 테스트 및 디자인 소스 허브(Tailwind/CSS Module/Global CSS/Inline 출처, 공통 컨테이너·래퍼·변수 차이 오탐 방지, XSS/PII 스냅샷 정화, 우선 디렉터리 스캔 및 백업 디렉터리 제외) 포함.
+- **실제 운영형 프로젝트 라이브 검증 (2026-12-02, 대상 앱 수정 없음)**:
+  - `hive-analytics` (Profile 32 로그인 세션): 네이버 주문 1건(`2026120155392061`) 로젠 송장 발급(`로젠택배 95172922681`, `배송대기중`) 및 `출력 미리보기` 진행, Open View 실시간 수집(`events 200`, `requests 10`, `remoteDbOps 100` Supabase/Firebase, `runtimeIssues 5`, `envItems 151`, 비밀값 노출 `0건`, 디자인 소스 `355`건 중 `shared 219` / `duplicates 4` / `liveCaptured 3`) 확인.
+  - `exreview` (`admin.ops@exreview.test` 인증 세션): 주요 라우트(`/`, `/category`, `/ranking`, `/campaign/9`, `/login`, `/admin`) 순회 시 Open View 실시간 수집(`events 200`, `requests 56`, `transactions 48` PostgreSQL/Drizzle, `envItems 89`, `runtimeIssues 0`, 비밀값 노출 `0건`, 디자인 소스 `354`건 중 `shared 209` / `duplicates 5` / `Tailwind·CSS Module·Global CSS·Inline` 전체 감지) 확인.
 - 실제 Next.js 서비스(`hive-analytics`, Supabase + Firebase/Firestore, 수정 없음)를 Open View 패치 버전 + `ego-browser`로 라이브 검증 (2026-12-01): `src/` 705개 파일 스캔 및 호버 → `dashboard-header.tsx` 정합 매칭, `Session Pooler` / `Firebase / Firestore` 카드 표시, `원격 Supabase · Firebase API 호출` 58건(`READ`/`WRITE` 구분) 추적, `order-reader`/`naver-gfa-stats`/`issues` `READ` 오탐 제거, 하단 Next.js `1 Issue` 배지 및 `unhandledrejection` 실시간 포착(`#runtime-issue-banner`)을 확인했다.
 - 실제 Next.js 서비스 앱(대상 앱 수정 없음)을 Open View로 띄운 브라우저 확인: 로그인·호버 소스 매칭·입력(`INPUT`/`CHANGE`) 상태 추적·Replay 실행과 실시간 DB 트랜잭션 스윔레인 포착을 확인했다.
 - 신뢰성 대조 테스트 (2026-12-01): 일회용 Postgres 18(모든 문장 로그) + Next.js 15·Drizzle·postgres.js 대상 앱을 Open View로 띄워, Postgres가 실제로 실행한 기록과 Open View 표시를 비교했다. SQL 문장·순서, 트랜잭션 결과(커밋·롤백), `FOR UPDATE` 잠금 대기, 동시 요청 20건의 요청별 귀속, 커밋 후 쿼리, 전체 문장 수(70=70)가 일치했다. 프록시 투명성(3MB 다운로드·2MB 업로드 바이트 동일, Set-Cookie, SSE 비버퍼링, 리다이렉트), 비밀값 비노출, 실제 마우스 호버·입력·체크박스 상태 기록도 정답과 일치했다. 이 과정에서 고친 결함은 리다이렉트 이탈(`localhost` 별칭), 토큰 불일치 시 DB 기록 무음 누락, 목록·표 요소 줄 번호 누락, 경로 이벤트 이름 표시(`<undefined>`)다. 대조 스크립트는 로컬 경로에 의존해 저장소에 넣지 않았다.
