@@ -430,6 +430,8 @@
             <span id="ov-project-name" class="ov-pill text-code">loading</span>
             <span id="ov-mode-badge" class="ov-pill"><span id="ov-mode-dot" class="ov-dot"></span><span id="ov-mode-text">STATIC AST</span></span>
             <span id="ov-bridge-warn" class="ov-hidden ov-pill text-warning" style="border-color:var(--warning);">브리지 미연결 (CSP/로딩)</span>
+            <button id="runtime-issue-banner" type="button" class="ov-hidden ov-pill text-error cursor-pointer" style="border-color:var(--error);" title="클릭하여 런타임·프레임워크 오류 로그 보기">0 Issues</button>
+            <span id="coverage-trunc-warn" class="ov-hidden ov-pill text-warning" style="border-color:var(--warning);" title="파일 수 상한으로 일부 파일이 제외되었습니다">일부 파일 생략</span>
           </div>
           <div class="text-11 text-muted truncate">로컬 웹 프록시 · 소스 원문 · 블루프린트 참조 그래프 · 무수정 DB/트랜잭션 &amp; 마스킹 환경변수</div>
         </div>
@@ -720,6 +722,7 @@
                 </div>
                 <div class="flex items-center gap-1-5 shrink-0">
                   <span id="src-live-state" class="font-mono text-11 text-muted tnum"></span>
+                  <button id="unlock-file-btn" class="ov-hidden ov-ctrl ov-ctrl-sm text-accent" style="border-color:var(--accent);" title="수동 파일 고정을 해제하고 호버·라우트 추적 재개">추적 재개</button>
                   <button id="clear-result-pin-btn" class="ov-hidden ov-ctrl ov-ctrl-sm text-warning" style="border-color:var(--warning);">결과 고정 해제 (Esc)</button>
                 </div>
               </div>
@@ -882,6 +885,13 @@
               <div id="db-connections" class="grid grid-cols-1 md-grid-cols-2 gap-2"></div>
             </div>
             <div id="db-tx-tracker" class="ov-stack-2"></div>
+            <div class="ov-stack-1-5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold">원격 Supabase · Firebase API 호출 (브라우저 관측)</span>
+                <span id="db-remote-summary" class="text-xs font-mono text-muted tnum">0건</span>
+              </div>
+              <div id="db-remote-list" class="ov-stack-1"></div>
+            </div>
             <div class="ov-stack-1-5">
               <div class="flex items-center justify-between">
                 <span class="text-xs font-semibold">실행된 SQL / ORM 트랜잭션 내역</span>
@@ -1140,7 +1150,7 @@
       config: { project: "", projectName: "open-view", mode: "static", targetUrl: null, proxyUrl: null, proxyRunning: false, bridgeNonce: "" },
       graph: null,
       envData: { envFilesDetected: [], variables: [], dbConnections: [] },
-      traces: { events: [], requests: [], transactions: [], raceAlerts: [], observedEnvKeys: [] },
+      traces: { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], observedEnvKeys: [] },
       sourceCache: new Map(),
 
       currentRoute: "/",
@@ -1151,6 +1161,12 @@
       activeSourceFile: "",
       userLockedFile: false,
       resultPinned: false,
+      pinnedMeta: null,
+      sourceReqSeq: 0,
+      sourceExpandAll: false,
+      secondaryRoute: "/",
+      sseEverConnected: false,
+      es: null,
 
       lineFocus: { file: null, hover: null, exec: [] },
       findQuery: "",
@@ -1234,7 +1250,42 @@
     }
 
     function escapeHtml(s) {
-      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function capPush(arr, item, limit) {
+      arr.push(item);
+      if (arr.length > limit) arr.splice(0, arr.length - limit);
+    }
+
+    function upsertByKey(arr, item, keyName, limit) {
+      const idx = arr.findIndex((x) => x[keyName] === item[keyName]);
+      if (idx >= 0) arr[idx] = item;
+      else capPush(arr, item, limit);
+    }
+
+    function normalizeSafeInt(v, fallback = 1) {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(1, Math.trunc(n)) : fallback;
+    }
+
+    function mergeTraceSnapshot(snap) {
+      if (!snap || typeof snap !== "object") return;
+      const mergeById = (existing, incoming, key, limit) => {
+        const map = new Map();
+        for (const x of (Array.isArray(incoming) ? incoming : [])) if (x && x[key]) map.set(x[key], x);
+        for (const x of (Array.isArray(existing) ? existing : [])) if (x && x[key] && !map.has(x[key])) map.set(x[key], x);
+        return [...map.values()].slice(-limit);
+      };
+      state.traces = {
+        events: mergeById(state.traces.events, snap.events, "id", 500),
+        requests: mergeById(state.traces.requests, snap.requests, "traceId", 200),
+        transactions: mergeById(state.traces.transactions, snap.transactions, "txId", 100),
+        raceAlerts: mergeById(state.traces.raceAlerts, snap.raceAlerts, "id", 50),
+        remoteDbOps: mergeById(state.traces.remoteDbOps, snap.remoteDbOps, "id", 120),
+        runtimeIssues: mergeById(state.traces.runtimeIssues, snap.runtimeIssues, "fingerprint", 50),
+        observedEnvKeys: Array.isArray(snap.observedEnvKeys) ? snap.observedEnvKeys : (state.traces.observedEnvKeys || []),
+      };
     }
 
     function tokenizeSinglePass(line, regex, getCls) {
@@ -1272,6 +1323,8 @@
 
     function clearResultPin() {
       state.resultPinned = false;
+      state.pinnedMeta = null;
+      state.userLockedFile = false;
       state.execPinnedAt = null;
       updatePipeline();
       state.lineFocus.exec = [];
@@ -1441,15 +1494,18 @@
 
     function syncRoute(pathname, { allowAutoFile = true, sourceFrameWindow = null } = {}) {
       const clean = normalizePathPattern(pathname || "/");
+      const f1 = $("live-proxy-frame");
+      const f2 = $("live-proxy-frame-2");
+      if (sourceFrameWindow && sourceFrameWindow === f2?.contentWindow) {
+        state.secondaryRoute = clean;
+        return;
+      }
       state.currentRoute = clean;
       if (state.config.proxyRunning && state.config.proxyUrl) {
         $("proxy-url").textContent = `${state.config.proxyUrl}${clean === "/" ? "" : clean}`;
-        if (state.vpPreset === "dual") {
-          const f1 = $("live-proxy-frame");
-          const f2 = $("live-proxy-frame-2");
-          if (sourceFrameWindow === f1?.contentWindow && f2?.contentWindow && !clean.includes("[")) {
-            try { if (f2.contentWindow.location?.pathname !== clean) f2.src = `${state.config.proxyUrl}${clean}`; } catch (_) {}
-          }
+        if (state.vpPreset === "dual" && f2 && !clean.includes("[") && state.secondaryRoute !== clean) {
+          state.secondaryRoute = clean;
+          f2.src = `${state.config.proxyUrl}${clean}`;
         }
       }
 
@@ -1474,6 +1530,7 @@
     async function openSourceFile(relPath, { lockedByUser = false, focusLine = null, isExec = false } = {}) {
       if (!relPath) return;
       const fileChanged = state.activeSourceFile !== relPath;
+      if (fileChanged) state.sourceExpandAll = false;
       state.activeSourceFile = relPath;
       if (lockedByUser) state.userLockedFile = true;
 
@@ -1542,10 +1599,11 @@
       const detail = $("src-access-detail");
       const liveEl = $("src-live-state");
       $("clear-result-pin-btn").classList.toggle("ov-hidden", !state.resultPinned);
+      $("unlock-file-btn")?.classList.toggle("ov-hidden", !state.userLockedFile);
 
       const fileCount = state.graph?.coverage?.files || 0;
       const traceCount = (state.traces.requests?.length || 0) + (state.traces.transactions?.length || 0);
-      liveEl.textContent = `${fileCount}파일 · ${traceCount}트레이스`;
+      liveEl.textContent = `${fileCount}파일 · ${traceCount}트레이스${state.userLockedFile ? " · 파일고정" : ""}`;
 
       const lineMatch = state.lineFocus.file === state.activeSourceFile
         ? (state.lineFocus.exec[0] || state.lineFocus.hover)
@@ -1553,19 +1611,20 @@
       const lineSuffix = lineMatch ? `:${lineMatch}` : "";
 
       if (state.resultPinned) {
+        const meta = state.pinnedMeta || state.lastHoverMeta;
         badge.textContent = "고정됨";
         badge.style.color = "var(--success)";
         badge.style.borderColor = "var(--success)";
-        title.textContent = state.lastHoverMeta?.summary || "실행/상호작용 결과 고정";
-      } else if (state.lastHoverMeta) {
+        title.textContent = meta?.summary || "실행/상호작용 결과 고정";
+      } else if (state.lastHoverMeta && !state.userLockedFile) {
         badge.textContent = state.lastHoverMeta.estimated ? "추정" : (ROLE_META[state.lastHoverMeta.role]?.badge || "DOM");
         badge.style.color = state.lastHoverMeta.estimated ? "var(--warning)" : "var(--accent)";
         badge.style.borderColor = state.lastHoverMeta.estimated ? "var(--warning)" : "var(--accent)";
         title.textContent = state.lastHoverMeta.handler || state.lastHoverMeta.tag || "요소";
       } else {
-        badge.textContent = state.config.proxyRunning ? "PROXY" : "STATIC";
-        badge.style.color = "var(--sub)";
-        badge.style.borderColor = "var(--line)";
+        badge.textContent = state.userLockedFile ? "수동고정" : state.config.proxyRunning ? "PROXY" : "STATIC";
+        badge.style.color = state.userLockedFile ? "var(--accent)" : "var(--sub)";
+        badge.style.borderColor = state.userLockedFile ? "var(--accent)" : "var(--line)";
         title.textContent = state.activeSourceFile || "파일을 선택하세요";
       }
       detail.textContent = `${state.activeSourceFile || "-"}${lineSuffix}`;
@@ -1580,7 +1639,9 @@
       const fk = state.activeSourceFile;
       if (!fk) { pre.innerHTML = `<div class="p-4 text-xs text-muted">선택된 소스 파일이 없습니다.</div>`; return; }
 
+      const reqSeq = ++state.sourceReqSeq;
       const doc = await ensureSourceLoaded(fk);
+      if (reqSeq !== state.sourceReqSeq || fk !== state.activeSourceFile) return;
       if (!doc || !Array.isArray(doc.entries)) { pre.innerHTML = `<div class="p-4 text-xs text-muted">소스를 표시할 수 없습니다.</div>`; return; }
 
       const entries = doc.entries;
@@ -1590,27 +1651,35 @@
       const queryLower = state.findQuery.trim().toLowerCase();
 
       let displayEntries = entries;
-      if (entries.length > 420) {
+      let windowNoticeHtml = "";
+      if (entries.length > 420 && !state.sourceExpandAll) {
         const anchor = scrollToLine || primaryLine || [...execSet][0] || 1;
         const start = Math.max(0, anchor - 90);
-        displayEntries = entries.slice(start, Math.min(entries.length, start + 260));
+        const end = Math.min(entries.length, start + 260);
+        displayEntries = entries.slice(start, end);
+        windowNoticeHtml = `<div class="px-2 py-1 text-11 text-muted border-b flex items-center justify-between gap-2"><span>대형 파일 부분 표시 (${start + 1}–${end} / 총 ${entries.length}줄)</span><button id="expand-full-source-btn" class="ov-ctrl ov-ctrl-sm">전체 ${entries.length}줄 보기</button></div>`;
       }
 
       const html = [];
       for (const entry of displayEntries) {
+        const safeLine = normalizeSafeInt(entry.n, 1);
         let lineCls = "ov-code-line";
         const isHit = queryLower && String(entry.text || "").toLowerCase().includes(queryLower);
-        if (execSet.has(entry.n)) lineCls += " ov-line-exec-ok";
-        else if (primaryLine === entry.n) lineCls += " ov-line-primary";
+        if (execSet.has(safeLine)) lineCls += " ov-line-exec-ok";
+        else if (primaryLine === safeLine) lineCls += " ov-line-primary";
         else if (isHit) lineCls += " ov-line-find-hit";
 
-        const execBadge = execSet.has(entry.n)
+        const execBadge = execSet.has(safeLine)
           ? `<span class="ov-line-pill" style="background:rgba(76,195,138,0.18); color:var(--success); border:1px solid var(--success);">실행</span>`
           : "";
-        html.push(`<div class="${lineCls}" data-real-line="${entry.n}"><span class="ov-ln">${entry.n}</span><span style="white-space:pre;">${highlightLine(entry.text, doc.lang)}</span>${execBadge}</div>`);
+        html.push(`<div class="${lineCls}" data-real-line="${safeLine}"><span class="ov-ln">${safeLine}</span><span style="white-space:pre;">${highlightLine(entry.text, doc.lang)}</span>${execBadge}</div>`);
       }
 
-      pre.innerHTML = html.join("");
+      pre.innerHTML = windowNoticeHtml + html.join("");
+      $("expand-full-source-btn")?.addEventListener("click", () => {
+        state.sourceExpandAll = true;
+        renderSourceCodeViewer(scrollToLine);
+      });
       pre.querySelectorAll("[data-real-line]").forEach((row) => {
         row.addEventListener("click", () => {
           state.lineFocus = { file: fk, hover: Number(row.dataset.realLine), exec: [] };
@@ -1621,8 +1690,11 @@
 
       const targetLine = scrollToLine || [...execSet][0] || primaryLine || null;
       if (state.autoScrollSource && targetLine) {
-        const targetRow = pre.querySelector(`[data-real-line="${targetLine}"]`);
-        if (targetRow) targetRow.scrollIntoView({ block: "center", behavior: "smooth" });
+        const targetRow = pre.querySelector(`[data-real-line="${normalizeSafeInt(targetLine, 1)}"]`);
+        if (targetRow) {
+          const offset = targetRow.offsetTop - Math.max(0, (scroller.clientHeight - targetRow.offsetHeight) / 2);
+          scroller.scrollTop = Math.max(0, offset);
+        }
       }
     }
 
@@ -1743,9 +1815,14 @@
       const scopes = getSortedRoutes();
       const sel = $("bp-scope-select");
       const prevScope = state.bpScope;
+      const scopeList = scopes.slice(0, 35);
+      if (prevScope && prevScope !== "all" && !scopeList.some((s) => s.path === prevScope)) {
+        const foundScope = scopes.find((s) => s.path === prevScope);
+        if (foundScope) scopeList.push(foundScope);
+      }
       sel.innerHTML = `<option value="all">전체 요약 (최대 36)</option>` +
-        scopes.slice(0, 35).map((s) => `<option value="${escapeHtml(s.path)}">${escapeHtml(s.label)}</option>`).join("");
-      if (prevScope && (prevScope === "all" || scopes.some((s) => s.path === prevScope))) sel.value = prevScope;
+        scopeList.map((s) => `<option value="${escapeHtml(s.path)}">${escapeHtml(s.label)}</option>`).join("");
+      if (prevScope && (prevScope === "all" || scopeList.some((s) => s.path === prevScope))) sel.value = prevScope;
       else { state.bpScope = "all"; sel.value = "all"; }
 
       const nodeMap = state.allNodeById;
@@ -1766,7 +1843,8 @@
 
       // Nodes on the element's execution path come first so the board always shows what the page is doing.
       const ordered = new Set([...state.bpActiveNodeIds].filter((id) => nodeMap.get(id)?.kind !== "project").concat([...pickedIds]));
-      const selectedNodes = [...ordered].map((id) => nodeMap.get(id)).filter(Boolean).slice(0, 40);
+      const allSelected = [...ordered].map((id) => nodeMap.get(id)).filter(Boolean);
+      const selectedNodes = allSelected.slice(0, 40);
       const selectedIdSet = new Set(selectedNodes.map((n) => n.id));
       const cols = [[], [], [], [], []];
       for (const n of selectedNodes) {
@@ -1797,7 +1875,7 @@
         const isExec = e.kind === "calls" || e.kind === "fetches-api" || e.kind === "queries-db" || e.kind.startsWith("handler:");
         bpEdges.push({ from: e.source, to: e.target, kind: isExec ? "exec" : "ref", label: e.kind });
       }
-      return { nodes: bpNodes, edges: bpEdges };
+      return { nodes: bpNodes, edges: bpEdges, totalAvailable: allSelected.length };
     }
 
     function getNodeXY(n) {
@@ -1837,7 +1915,9 @@
       }));
       state.boardNodeById = new Map(graph.nodes.map((n) => [n.id, n]));
       $("badge-nodes").textContent = String(state.graph?.nodes ? state.graph.nodes.length : graph.nodes.length);
-      $("flowmap-badge").textContent = `${graph.nodes.length} NODES`;
+      $("flowmap-badge").textContent = graph.totalAvailable > graph.nodes.length
+        ? `${graph.nodes.length}/${graph.totalAvailable} NODES`
+        : `${graph.nodes.length} NODES`;
 
       const layer = $("bp-nodes-layer");
       const isCompactDefault = state.bpScale < 0.78 && !state.bpForceExpandCode;
@@ -1863,7 +1943,7 @@
           <div class="bp-code-wrap">
             <div class="bp-pin-row">
               <span class="truncate text-sub">${escapeHtml(n.fileKey ? `${n.fileKey}:${n.line}` : n.summary)}</span>
-              ${n.fileKey ? `<button class="ov-ctrl ov-ctrl-sm" style="height:20px;font-size:10px;" data-open-file="${escapeHtml(n.fileKey)}" data-open-line="${n.line}">코드 →</button>` : ""}
+              ${n.fileKey ? `<button class="ov-ctrl ov-ctrl-sm" style="height:20px;font-size:10px;" data-open-file="${escapeHtml(n.fileKey)}" data-open-line="${normalizeSafeInt(n.line, 1)}">코드 →</button>` : ""}
             </div>
             <div class="p-2 ov-code-block" data-code-theme="${state.codeTheme}" style="border:0;border-radius:0;">
               <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${highlightLine(n.code, "ts")}</div>
@@ -1883,6 +1963,7 @@
       layer.querySelectorAll(".bp-node").forEach((card) => {
         card.addEventListener("click", (e) => {
           if (e.target.closest("[data-open-file]")) return;
+          if (card.dataset.justDragged === "1") { delete card.dataset.justDragged; return; }
           e.stopPropagation();
           const nid = card.dataset.bpId;
           state.bpSelectedNodeId = state.bpSelectedNodeId === nid ? null : nid;
@@ -1895,15 +1976,22 @@
           if (e.button !== 0) return;
           e.stopPropagation();
           const nid = head.dataset.dragNode;
+          const cardEl = head.closest(".bp-node");
           const startX = e.clientX, startY = e.clientY;
           const baseOff = state.bpNodeOffsets[nid] || { dx: 0, dy: 0 };
+          let dragged = false;
           const onMove = (ev) => {
+            if (Math.abs(ev.clientX - startX) > 3 || Math.abs(ev.clientY - startY) > 3) dragged = true;
             state.bpNodeOffsets[nid] = { dx: baseOff.dx + (ev.clientX - startX) / state.bpScale, dy: baseOff.dy + (ev.clientY - startY) / state.bpScale };
             const el = layer.querySelector(`[data-bp-id="${CSS.escape(nid)}"]`);
             const node = graph.nodes.find((x) => x.id === nid);
             if (el && node) { const p = getNodeXY(node); el.style.left = `${p.x}px`; el.style.top = `${p.y}px`; renderBlueprintEdges(graph); }
           };
-          const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            if (dragged && cardEl) cardEl.dataset.justDragged = "1";
+          };
           window.addEventListener("mousemove", onMove);
           window.addEventListener("mouseup", onUp);
         });
@@ -2115,7 +2203,24 @@
       $("bp-open-node-src")?.addEventListener("click", () => { openSourceFile(node.fileKey, { lockedByUser: true, focusLine: node.line }); setTab("source"); });
     }
 
+    function renderRuntimeIssueBanner() {
+      const btn = $("runtime-issue-banner");
+      if (!btn) return;
+      const issues = state.traces.runtimeIssues || [];
+      if (!issues.length) {
+        btn.classList.add("ov-hidden");
+        return;
+      }
+      const total = issues.reduce((acc, it) => acc + Math.max(1, Number(it.count) || 1), 0);
+      const latest = issues.reduce((best, cur) => (!best || String(cur.ts || "") >= String(best.ts || "") ? cur : best), null);
+      const srcLabel = latest?.source === "nextjs-overlay" ? "Next.js" : latest?.source === "vite-overlay" ? "Vite" : "Runtime";
+      btn.textContent = `${srcLabel} ${total} Issue${total > 1 ? "s" : ""}`;
+      btn.title = latest?.title ? `${latest.title} (클릭하여 오류 로그 보기)` : "런타임 오류 로그 보기";
+      btn.classList.remove("ov-hidden");
+    }
+
     function renderLogsTab() {
+      renderRuntimeIssueBanner();
       document.querySelectorAll(".filter-btn").forEach((btn) => {
         const active = btn.dataset.filter === state.logFilter;
         btn.style.borderColor = active ? "var(--accent)" : "";
@@ -2123,7 +2228,9 @@
       });
 
       const hasRace = (state.traces.raceAlerts || []).length > 0;
-      const hasTx = (state.traces.transactions || []).length > 0;
+      const hasTx = (state.traces.transactions || []).length > 0 || (state.traces.remoteDbOps || []).length > 0;
+      const issues = state.traces.runtimeIssues || [];
+      const hasIssue = issues.length > 0;
       $("diag-jump-db-btn").classList.toggle("ov-hidden", !(hasRace || hasTx));
       const diagWrap = $("diagnostic-banner");
       const diagBadge = $("diag-badge");
@@ -2135,6 +2242,13 @@
         diagBadge.style.color = "var(--warning)";
         $("diag-title").textContent = `동시 변경 요청 감지 (${lastRace.route})`;
         $("diag-desc").textContent = lastRace.verdict;
+      } else if (hasIssue) {
+        const lastIssue = issues[issues.length - 1];
+        diagWrap.style.borderColor = "var(--error)";
+        diagBadge.textContent = "RUNTIME ISSUE";
+        diagBadge.style.color = "var(--error)";
+        $("diag-title").textContent = lastIssue.title || "런타임/개발서버 오류 감지";
+        $("diag-desc").textContent = lastIssue.detail || lastIssue.url || `감지된 런타임 이슈 ${issues.length}건`;
       } else {
         diagWrap.style.borderColor = "";
         diagBadge.textContent = state.config.proxyRunning ? "LIVE" : "STATIC";
@@ -2144,6 +2258,9 @@
       }
 
       const feedItems = [];
+      const replayEligibleIds = new Set(
+        (state.traces.requests || []).filter((req) => req.status !== "pending").slice(-50).map((req) => req.traceId)
+      );
       for (const r of state.traces.requests) {
         const hasInspect = Boolean(r.reqHeaders || r.reqBody || r.resHeaders || r.resBody);
         feedItems.push({
@@ -2153,19 +2270,49 @@
           detail: `${r.status}${r.durationMs !== null ? ` · ${r.durationMs}ms` : ""}${r.matchedFile ? ` → ${r.matchedFile}` : ""}`,
           file: r.matchedFile || null, line: 1,
           networkData: hasInspect ? r : null,
-          replayable: true, method: r.method, stack: null,
+          replayable: replayEligibleIds.has(r.traceId), method: r.method, stack: null,
         });
       }
       for (const ev of state.traces.events) {
-        const cat = ev.kind === "hover" ? "hover" : ev.stateDelta ? "state" : (ev.kind === "console" || ev.status >= 400) ? "issue" : "click";
+        const isIssue = ev.kind === "console" || ev.kind === "runtime-issue" || (typeof ev.status === "number" && (ev.status >= 400 || ev.status === 0));
+        const cat = ev.kind === "hover" ? "hover" : ev.stateDelta ? "state" : isIssue ? "issue" : "click";
+        const netPrefix = ev.provider ? `[${ev.provider}] ` : "";
+        const hostSuffix = ev.host ? ` · ${ev.host}` : "";
+        const ch = ev.kind === "console"
+          ? `CONSOLE ${(ev.level || "error").toUpperCase()}`
+          : ev.kind === "runtime-issue"
+            ? `ISSUE · ${(ev.tag || "RUNTIME").toUpperCase()}`
+            : ev.kind === "network" && ev.provider
+              ? `${ev.provider.toUpperCase()} API`
+              : (ev.channel || "BROWSER");
+        const title = ev.kind === "console"
+          ? (ev.message || "Console event")
+          : ev.kind === "runtime-issue"
+            ? (ev.message || ev.text || "런타임 오류")
+            : ev.kind === "network"
+              ? `${netPrefix}${ev.method || "GET"} ${ev.url || ev.route || "/"}${ev.tableHint ? ` (${ev.tableHint})` : ""}`
+              : `${ev.kind.toUpperCase()}: ${ev.handler || ev.tag || ev.url || ev.text || "-"}`;
+        const detail = ev.kind === "console"
+          ? (ev.stack || ev.route || "")
+          : ev.kind === "runtime-issue"
+            ? (ev.text || ev.url || ev.route || "")
+            : ev.kind === "network"
+              ? `${ev.status ?? "-"}${ev.durationMs !== null ? ` · ${ev.durationMs}ms` : ""}${hostSuffix}${ev.route ? ` · ${ev.route}` : ""}`
+              : ev.stateDelta
+                ? `Before=${JSON.stringify(ev.stateDelta.before)} → After=${JSON.stringify(ev.stateDelta.after)}`
+                : (ev.text || ev.route || "");
         feedItems.push({
           id: ev.id, ts: ev.ts, category: cat,
-          channel: ev.kind === "console" ? `CONSOLE ${(ev.level || "error").toUpperCase()}` : (ev.channel || "BROWSER"),
-          collapseKey: null,
-          title: ev.kind === "console" ? (ev.message || "Console event") : `${ev.kind.toUpperCase()}: ${ev.handler || ev.tag || ev.url || ev.text || "-"}`,
-          detail: ev.kind === "console" ? (ev.stack || ev.route || "") : ev.stateDelta ? `Before=${JSON.stringify(ev.stateDelta.before)} → After=${JSON.stringify(ev.stateDelta.after)}` : (ev.text || ev.route || ""),
+          channel: ch,
+          collapseKey: ev.kind === "network"
+            ? `${ev.method}|${ev.host || ""}|${ev.url}|${ev.status}`
+            : ev.kind === "console"
+              ? `console|${ev.level || "error"}|${ev.message || ""}`
+              : null,
+          title,
+          detail,
           file: ev.sourceFile || null, line: ev.line || 1,
-          networkData: null, replayable: false, stack: ev.kind === "console" ? ev.stack : null,
+          networkData: null, replayable: false, stack: (ev.kind === "console" || ev.kind === "runtime-issue") ? ev.stack : null,
         });
       }
 
@@ -2189,12 +2336,20 @@
         filtered = collapsed;
       }
 
-      $("log-feed").innerHTML = filtered.slice(0, 90).map((it) => {
+      const shownLogs = filtered.slice(0, 90);
+      const logsOverflowNotice = filtered.length > 90
+        ? `<div class="p-2 text-11 text-muted text-center">외 ${filtered.length - 90}건 생략됨 (필터·검색으로 좁히기)</div>`
+        : "";
+      $("log-feed").innerHTML = shownLogs.map((it) => {
         const repeatBadge = it.repeatCount > 1 ? `<span class="ov-pill text-accent">×${it.repeatCount}</span>` : "";
         const isExpanded = state.expandedNetIds.has(it.id);
         const isReplayOpen = state.replayOpenId === it.id;
         const netToggle = it.networkData ? `<button data-net-toggle="${escapeHtml(it.id)}" class="ov-ctrl ov-ctrl-sm">${isExpanded ? "닫기" : "헤더·본문"}</button>` : "";
-        const replayBtn = it.replayable && state.config.proxyRunning ? `<button data-replay-open="${escapeHtml(it.id)}" class="ov-ctrl ov-ctrl-sm">Replay</button>` : "";
+        const replayBtn = state.config.proxyRunning && it.networkData !== undefined && (it.channel === "LIVE PROXY" || it.replayable)
+          ? (it.replayable
+              ? `<button data-replay-open="${escapeHtml(it.id)}" class="ov-ctrl ov-ctrl-sm">Replay</button>`
+              : `<button class="ov-ctrl ov-ctrl-sm opacity-50" disabled title="서버 리플레이 캐시(최근 50건 완료) 범위 밖 또는 진행 중">Replay</button>`)
+          : "";
         const smBtn = it.stack ? `<button data-sm-id="${escapeHtml(it.id)}" class="ov-ctrl ov-ctrl-sm">원본 스택 복원</button>` : "";
 
         const netDetailHtml = it.networkData && isExpanded
@@ -2225,11 +2380,12 @@
 
         const resolvedFrames = state.resolvedStacks.get(it.id);
         const smHtml = resolvedFrames
-          ? `<div class="p-2 rounded border bg-sidebar text-11 font-mono ov-stack-1">${resolvedFrames.map((f) =>
-              f.resolved
-                ? `<button class="ov-ctrl ov-ctrl-sm" data-log-file="${escapeHtml(f.file)}" data-log-line="${f.line}">원본: ${escapeHtml(f.file)}:${f.line}</button>`
-                : `<div class="text-muted truncate">${escapeHtml(f.raw)}</div>`
-            ).join("")}</div>`
+          ? `<div class="p-2 rounded border bg-sidebar text-11 font-mono ov-stack-1">${resolvedFrames.map((f) => {
+              const sfLine = normalizeSafeInt(f.line, 1);
+              return f.resolved
+                ? `<button class="ov-ctrl ov-ctrl-sm" data-log-file="${escapeHtml(f.file)}" data-log-line="${sfLine}">원본: ${escapeHtml(f.file)}:${sfLine}</button>`
+                : `<div class="text-muted truncate">${escapeHtml(f.raw)}</div>`;
+            }).join("")}</div>`
           : "";
 
         return `
@@ -2245,12 +2401,12 @@
               </div>
               <div class="flex items-center gap-1 shrink-0">
                 ${smBtn}${netToggle}${replayBtn}
-                ${it.file ? `<button data-log-file="${escapeHtml(it.file)}" data-log-line="${it.line || 1}" class="ov-ctrl ov-ctrl-sm">소스 →</button>` : ""}
+                ${it.file ? `<button data-log-file="${escapeHtml(it.file)}" data-log-line="${normalizeSafeInt(it.line, 1)}" class="ov-ctrl ov-ctrl-sm">소스 →</button>` : ""}
               </div>
             </div>
             ${netDetailHtml}${replayPanelHtml}${smHtml}
           </div>`;
-      }).join("") || `<div class="p-4 text-xs text-muted text-center border rounded-lg bg-card">표시할 로그가 없습니다.</div>`;
+      }).join("") + logsOverflowNotice || `<div class="p-4 text-xs text-muted text-center border rounded-lg bg-card">표시할 로그가 없습니다.</div>`;
 
       $("log-feed").querySelectorAll("[data-log-file]").forEach((b) => {
         b.addEventListener("click", () => { openSourceFile(b.dataset.logFile, { lockedByUser: true, focusLine: Number(b.dataset.logLine) || 1 }); setTab("source"); });
@@ -2309,9 +2465,12 @@
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ stack: item.stack }),
             });
-            state.resolvedStacks.set(id, res.frames || []);
+            state.resolvedStacks.set(id, (res.frames && res.frames.length) ? res.frames : [{ resolved: false, raw: "매핑 가능한 프레임이 없습니다." }]);
             renderLogsTab();
-          } catch (_) {}
+          } catch (err) {
+            state.resolvedStacks.set(id, [{ resolved: false, raw: `복원 실패: ${err.message}` }]);
+            renderLogsTab();
+          }
         });
       });
     }
@@ -2343,7 +2502,7 @@
               </div>
               <div class="text-11 text-sub">${escapeHtml(u.reason)}</div>
             </div>
-            <button class="ov-ctrl ov-ctrl-sm font-mono shrink-0" data-unused-file="${escapeHtml(u.file)}" data-unused-line="${u.line}">${escapeHtml(u.file)}:${u.line}</button>
+            <button class="ov-ctrl ov-ctrl-sm font-mono shrink-0" data-unused-file="${escapeHtml(u.file)}" data-unused-line="${normalizeSafeInt(u.line, 1)}">${escapeHtml(u.file)}:${normalizeSafeInt(u.line, 1)}</button>
           </div>`).join("") + (sorted.length > shown.length ? `<div class="text-11 text-muted">외 ${sorted.length - shown.length}건</div>` : "")
         : `<div class="text-11 text-muted p-2">${U ? "미사용으로 판단된 코드가 없어요" : "프로젝트 분석 후 표시돼요"}</div>`;
       $("unused-list").querySelectorAll("[data-unused-file]").forEach((b) => b.addEventListener("click", () => {
@@ -2401,9 +2560,10 @@
       $("env-files-label").textContent = (state.envData.envFilesDetected || []).join(", ") || "감지된 .env 파일 없음";
 
       $("env-tbody").innerHTML = vars.map((v) => {
-        const locs = (v.locations || []).slice(0, 3).map((l) =>
-          `<button data-env-file="${escapeHtml(l.file)}" data-env-line="${l.line}" class="ov-ctrl ov-ctrl-sm font-mono">${escapeHtml(l.file.split("/").pop())}:${l.line}</button>`
-        ).join(" ") || `<span class="text-muted">-</span>`;
+        const locs = (v.locations || []).slice(0, 3).map((l) => {
+          const eln = normalizeSafeInt(l.line, 1);
+          return `<button data-env-file="${escapeHtml(l.file)}" data-env-line="${eln}" class="ov-ctrl ov-ctrl-sm font-mono">${escapeHtml(l.file.split("/").pop())}:${eln}</button>`;
+        }).join(" ") || `<span class="text-muted">-</span>`;
         const statusPill = v.observed
           ? `<span class="ov-pill text-success"><span class="ov-dot is-ok"></span>관측됨</span>`
           : v.configured
@@ -2437,10 +2597,32 @@
 
       const txs = state.traces.transactions || [];
       const alerts = state.traces.raceAlerts || [];
-      $("badge-db").textContent = String(txs.length + alerts.length);
+      const remoteOps = state.traces.remoteDbOps || [];
+      $("badge-db").textContent = String(txs.length + remoteOps.length);
+
+      $("db-remote-summary").textContent = `${remoteOps.length}건`;
+      const remoteOverflow = remoteOps.length > 15
+        ? `<div class="p-1-5 text-11 text-muted text-center">최근 15건만 표시 (외 ${remoteOps.length - 15}건 생략됨)</div>`
+        : "";
+      $("db-remote-list").innerHTML = (remoteOps.slice(-15).reverse().map((op) => `
+        <div class="p-2 rounded border bg-card text-11 font-mono flex items-center justify-between gap-2">
+          <div class="min-w-0 truncate">
+            <span class="ov-pill text-10 ${op.mutating ? "text-warning" : "text-code"}">${escapeHtml(op.provider)} · ${escapeHtml(op.method)}</span>
+            <span class="font-semibold ml-1">${escapeHtml(op.tableHint || op.route || op.url)}</span>
+            <span class="text-muted ml-1">${escapeHtml(op.host || "")}</span>
+          </div>
+          <div class="shrink-0 flex items-center gap-1-5 text-sub tnum">
+            <span>${op.mutating ? "WRITE" : "READ"}</span>
+            <span>${op.status ?? "-"}</span>
+            <span>${op.durationMs !== null ? `${op.durationMs}ms` : ""}</span>
+          </div>
+        </div>
+      `).join("") + remoteOverflow) || `<div class="p-2-5 rounded-lg border bg-sidebar text-xs text-muted">브라우저에서 발생한 Supabase / Firebase 원격 호출이 아직 없습니다.</div>`;
 
       if (!txs.length && !alerts.length) {
-        $("db-tx-tracker").innerHTML = `
+        $("db-tx-tracker").innerHTML = remoteOps.length > 0
+          ? `<div class="p-3 rounded-lg border bg-card text-xs font-semibold text-success" style="border-color:var(--success);">브라우저 관측 원격 DB/API ${remoteOps.length}건 기록됨 (서버 직접 SQL 추적은 lib/preload.mjs 연동 시 추가 표시)</div>`
+          : `
           <div class="p-3 rounded-lg border bg-sidebar text-xs text-sub ov-stack-1">
             <div class="font-semibold text-ink">실시간 DB 트랜잭션 · 레이스 스윔레인 대기 중</div>
             <div>무수정 프리로드(<code>lib/preload.mjs</code>)가 활성화되어 있으면 대상 앱의 모든 <code>SELECT / FOR UPDATE / INSERT / UPDATE / BEGIN / COMMIT</code> 쿼리가 여기 자동 스트리밍됩니다.</div>
@@ -2547,11 +2729,13 @@
 
       if (showDetailed) {
         const steps = meta.orderedSteps || [{ title: `${meta.tag || "DOM"} · ${meta.handler || "render"}`, fileKey: meta.fileKey, line: meta.line || 1 }];
-        $("toast-ordered-steps").innerHTML = steps.map((st, idx) => `
-          <button class="w-full text-left p-2 rounded-lg border bg-sidebar text-xs ov-stack-1" data-toast-file="${escapeHtml(st.fileKey || "")}" data-toast-line="${st.line || 1}">
-            <div class="flex justify-between font-mono text-11"><span>${idx + 1}. ${escapeHtml(st.title)}</span><span class="text-muted">${escapeHtml(st.fileKey ? `${st.fileKey.split("/").pop()}:${st.line || 1}` : "")}</span></div>
-          </button>
-        `).join("");
+        $("toast-ordered-steps").innerHTML = steps.map((st, idx) => {
+          const safeLine = normalizeSafeInt(st.line, 1);
+          return `
+          <button class="w-full text-left p-2 rounded-lg border bg-sidebar text-xs ov-stack-1" data-toast-file="${escapeHtml(st.fileKey || "")}" data-toast-line="${safeLine}">
+            <div class="flex justify-between font-mono text-11"><span>${idx + 1}. ${escapeHtml(st.title)}</span><span class="text-muted">${escapeHtml(st.fileKey ? `${st.fileKey.split("/").pop()}:${safeLine}` : "")}</span></div>
+          </button>`;
+        }).join("");
         $("toast-ordered-steps").querySelectorAll("[data-toast-file]").forEach((b) => {
           b.addEventListener("click", () => {
             if (b.dataset.toastFile) { openSourceFile(b.dataset.toastFile, { lockedByUser: true, focusLine: Number(b.dataset.toastLine) || 1 }); setTab("source"); }
@@ -2685,11 +2869,56 @@
       }, 3500);
     }
 
+    function sanitizeBridgePayload(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+      const clampS = (v, n = 200) => (typeof v === "string" ? v.slice(0, n) : null);
+      const out = { ...raw };
+      if (out.id !== undefined) {
+        out.elementId = clampS(String(out.id), 120);
+        delete out.id;
+      }
+      if (out.tag !== undefined) out.tag = clampS(String(out.tag || "div"), 40) || "div";
+      if (out.role !== undefined) out.role = clampS(String(out.role || "container"), 30) || "container";
+      if (out.route !== undefined) out.route = clampS(String(out.route || "/"), 240);
+      if (out.ovSrc !== undefined && out.ovSrc !== null) out.ovSrc = clampS(String(out.ovSrc), 240);
+      if (out.rect && typeof out.rect === "object") {
+        const r = out.rect;
+        out.rect = {
+          left: Number.isFinite(Number(r.left)) ? Number(r.left) : 0,
+          top: Number.isFinite(Number(r.top)) ? Number(r.top) : 0,
+          width: Number.isFinite(Number(r.width)) ? Math.max(0, Number(r.width)) : 0,
+          height: Number.isFinite(Number(r.height)) ? Math.max(0, Number(r.height)) : 0,
+        };
+      } else {
+        delete out.rect;
+      }
+      if (out.debugSource && typeof out.debugSource === "object") {
+        out.debugSource = {
+          fileName: clampS(String(out.debugSource.fileName || ""), 260) || "",
+          lineNumber: Number.isInteger(out.debugSource.lineNumber) && out.debugSource.lineNumber > 0 ? out.debugSource.lineNumber : 1,
+        };
+      }
+      if (Array.isArray(out.handlers)) {
+        out.handlers = out.handlers.slice(0, 12).map((h) => ({
+          event: clampS(String(h?.event || "handler"), 40) || "handler",
+          targetName: clampS(String(h?.targetName || ""), 80) || "",
+          targetNodeId: typeof h?.targetNodeId === "string" ? h.targetNodeId.slice(0, 80) : null,
+          line: Number.isInteger(h?.line) && h.line > 0 ? h.line : 1,
+        }));
+      }
+      return out;
+    }
+
     window.addEventListener("message", async (e) => {
       if (!state.config.proxyUrl || e.origin !== state.config.proxyUrl) return;
       if (!e.data || e.data.channel !== "open-view" || e.data.nonce !== state.config.bridgeNonce) return;
+      const f1Win = $("live-proxy-frame")?.contentWindow;
+      const f2Win = $("live-proxy-frame-2")?.contentWindow;
+      if (e.source !== f1Win && e.source !== f2Win) return;
+      const isSecondaryFrame = Boolean(f2Win && e.source === f2Win);
 
-      const { type, payload = {} } = e.data;
+      const type = String(e.data.type || "");
+      const payload = sanitizeBridgePayload(e.data.payload);
       if (type === "bridge-ready") {
         state.bridgeReadyReceived = true;
         clearTimeout(state.bridgeWarnTimer);
@@ -2712,13 +2941,15 @@
           : `블루프린트 ${state.bpSyncLabel}: 지금 페이지에는 연결된 요소가 없어요`);
         return;
       }
-      if (type === "console") {
-        apiJson("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "console", ...payload }) }).catch(() => {});
+      if (type === "console" || type === "runtime-issue") {
+        if (!isSecondaryFrame) {
+          apiJson("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, kind: type }) }).catch(() => {});
+        }
         return;
       }
 
       dismissOnboarding();
-      const activeFrame = e.source === $("live-proxy-frame-2")?.contentWindow ? $("live-proxy-frame-2") : $("live-proxy-frame");
+      const activeFrame = isSecondaryFrame ? $("live-proxy-frame-2") : $("live-proxy-frame");
       const frameRect = activeFrame.getBoundingClientRect();
       const actualScale = activeFrame.clientWidth ? frameRect.width / activeFrame.clientWidth : state.vpScale;
       const anchorRect = payload.rect
@@ -2743,10 +2974,10 @@
         if (meta.fileKey && !state.resultPinned && !state.userLockedFile) await openSourceFile(meta.fileKey, { lockedByUser: false, focusLine: meta.line });
         else renderSourceAccessBanner();
 
-        if (type === "pin-hover" || state.logHoverEvents) {
+        if (!isSecondaryFrame && (type === "pin-hover" || state.logHoverEvents)) {
           apiJson("/api/events", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kind: "hover", ...payload, sourceFile: meta.fileKey || null, line: meta.line || null, handler: meta.handler }),
+            body: JSON.stringify({ ...payload, sourceFile: meta.fileKey || null, line: meta.line || null, handler: meta.handler, kind: "hover" }),
           }).catch(() => {});
         }
         return;
@@ -2762,6 +2993,7 @@
 
         if (type === "interaction" && ["click", "change", "submit", "input"].includes(payload.eventType)) {
           state.resultPinned = true;
+          state.pinnedMeta = meta;
           state.lastHoverMeta = meta;
           if (meta.fileKey && !state.userLockedFile) await openSourceFile(meta.fileKey, { lockedByUser: false, focusLine: meta.line, isExec: true });
           else renderSourceAccessBanner();
@@ -2771,10 +3003,12 @@
           setExecPath(meta);
           updatePipeline("ui", `포커스: ${meta.handler}`);
         }
-        apiJson("/api/events", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kind: payload.eventType || type, ...payload, sourceFile: meta.fileKey || null, line: meta.line || null, handler: meta.handler || null }),
-        }).catch(() => {});
+        if (!isSecondaryFrame) {
+          apiJson("/api/events", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...payload, sourceFile: meta.fileKey || null, line: meta.line || null, handler: meta.handler || null, kind: payload.eventType || type }),
+          }).catch(() => {});
+        }
       }
     });
 
@@ -2800,6 +3034,15 @@
       $("static-routes-count").textContent = `${sortedRoutes.length}개`;
       $("static-files-count").textContent = `${g.coverage?.files || 0}파일 · ${resources.length} DB`;
       $("static-coverage-note").textContent = `총 ${g.coverage?.files || 0}개 파일 · ${nodes.length}개 AST 노드 · ${(g.edges || []).length}개 엣지 분석됨`;
+      const truncEl = $("coverage-trunc-warn");
+      if (truncEl) {
+        if (g.coverage?.truncated) {
+          truncEl.textContent = `AST 상한 (${g.coverage.files}파일)`;
+          truncEl.classList.remove("ov-hidden");
+        } else {
+          truncEl.classList.add("ov-hidden");
+        }
+      }
 
       $("static-routes-list").innerHTML = sortedRoutes.slice(0, 24).map((r) => `
         <button data-launch-file="${escapeHtml(r.path)}" class="w-full text-left p-2 rounded-lg border bg-sidebar flex items-center justify-between gap-2">
@@ -2919,24 +3162,27 @@
           el.setPointerCapture(e.pointerId);
           setIframePointerLock(true);
           const boxRect = $("vp-box").getBoundingClientRect();
-          if (state.vpPreset === "fill") {
-            state.vpW = Math.max(320, Math.round(boxRect.width));
-            state.vpH = Math.max(320, Math.round(boxRect.height));
-            state.vpPreset = "custom";
-          } else {
-            state.vpPreset = "custom";
-          }
+          const wasFill = state.vpPreset === "fill";
           const startX = e.clientX, startY = e.clientY;
-          const baseW = state.vpW, baseH = state.vpH;
-          const scale = state.vpScale || 1;
+          const baseW = wasFill ? Math.max(320, Math.round(boxRect.width)) : state.vpW;
+          const baseH = wasFill ? Math.max(320, Math.round(boxRect.height)) : state.vpH;
+          const initialScale = wasFill ? 1 : (state.vpScale || 1);
+          let hasMoved = false;
           let rafId = null;
 
           const onMove = (ev) => {
+            if (!hasMoved && Math.abs(ev.clientX - startX) <= 2 && Math.abs(ev.clientY - startY) <= 2) return;
+            if (!hasMoved) {
+              hasMoved = true;
+              state.vpPreset = "custom";
+              state.vpW = baseW;
+              state.vpH = baseH;
+            }
             if (rafId) return;
             rafId = requestAnimationFrame(() => {
               rafId = null;
-              if (mode === "e" || mode === "se") state.vpW = Math.max(320, Math.min(3840, Math.round(baseW + (ev.clientX - startX) / scale)));
-              if (mode === "s" || mode === "se") state.vpH = Math.max(320, Math.min(3840, Math.round(baseH + (ev.clientY - startY) / scale)));
+              if (mode === "e" || mode === "se") state.vpW = Math.max(320, Math.min(3840, Math.round(baseW + (ev.clientX - startX) / initialScale)));
+              if (mode === "s" || mode === "se") state.vpH = Math.max(320, Math.min(3840, Math.round(baseH + (ev.clientY - startY) / initialScale)));
               applyViewportLayout();
             });
           };
@@ -3013,13 +3259,31 @@
       if (!m) return;
       try {
         const snap = JSON.parse(decodeURIComponent(escape(atob(m[1]))));
-        if (snap.route) state.currentRoute = normalizePathPattern(snap.route);
-        if (snap.vpPreset) state.vpPreset = snap.vpPreset;
-        if (snap.vpW) state.vpW = Number(snap.vpW);
-        if (snap.vpH) state.vpH = Number(snap.vpH);
-        if (snap.activeTab) state.activeTab = snap.activeTab;
-        if (snap.activeSourceFile) state.activeSourceFile = snap.activeSourceFile;
-        if (snap.logFilter) state.logFilter = snap.logFilter;
+        if (!snap || typeof snap !== "object") return;
+        const allowedTabs = new Set(["source", "flowmap", "logs", "env", "db", "unused", "project"]);
+        const allowedFilters = new Set(["all", "state", "click", "issue", "hover"]);
+        const allowedPresets = new Set(["fill", "mobile", "tablet", "laptop", "desktop", "dual", "custom"]);
+        if (typeof snap.route === "string" && /^\/(?!\/)/.test(snap.route)) {
+          state.currentRoute = normalizePathPattern(snap.route);
+        }
+        if (typeof snap.vpPreset === "string" && allowedPresets.has(snap.vpPreset)) {
+          state.vpPreset = snap.vpPreset;
+        }
+        if (Number.isFinite(Number(snap.vpW))) {
+          state.vpW = Math.max(320, Math.min(3840, Math.round(Number(snap.vpW))));
+        }
+        if (Number.isFinite(Number(snap.vpH))) {
+          state.vpH = Math.max(320, Math.min(3840, Math.round(Number(snap.vpH))));
+        }
+        if (typeof snap.activeTab === "string" && allowedTabs.has(snap.activeTab)) {
+          state.activeTab = snap.activeTab;
+        }
+        if (typeof snap.activeSourceFile === "string" && snap.activeSourceFile.length <= 240 && !snap.activeSourceFile.includes("..")) {
+          state.activeSourceFile = snap.activeSourceFile;
+        }
+        if (typeof snap.logFilter === "string" && allowedFilters.has(snap.logFilter)) {
+          state.logFilter = snap.logFilter;
+        }
       } catch (_) {}
     }
 
@@ -3038,13 +3302,21 @@
         catch (_) { location.hash = `snap=${encoded}`; $("ov-snap-status").textContent = "주소창 #snap 갱신됨"; }
       });
       $("ov-export-snap-btn").addEventListener("click", () => {
+        const sanitizedTraces = {
+          ...state.traces,
+          requests: (state.traces.requests || []).map((r) => ({
+            ...r,
+            reqBody: r.reqBody ? "[REDACTED IN EXPORT]" : null,
+            resBody: r.resBody ? "[REDACTED IN EXPORT]" : null,
+          })),
+        };
         const safeExport = {
           projectName: state.config.projectName,
           route: state.currentRoute,
           viewport: { preset: state.vpPreset, w: state.vpW, h: state.vpH },
           activeFile: state.activeSourceFile,
           envVariables: (state.envData.variables || []).map((v) => ({ key: v.key, maskedValue: v.maskedValue, configured: v.configured, observed: v.observed })),
-          traces: state.traces,
+          traces: sanitizedTraces,
           exportedAt: new Date().toISOString(),
         };
         const blob = new Blob([JSON.stringify(safeExport, null, 2)], { type: "application/json" });
@@ -3131,6 +3403,10 @@
       $("open-full-flowmap-btn").addEventListener("click", () => setTab("flowmap"));
       $("diag-jump-db-btn").addEventListener("click", () => setTab("db"));
       $("clear-result-pin-btn").addEventListener("click", clearResultPin);
+      $("unlock-file-btn")?.addEventListener("click", () => {
+        state.userLockedFile = false;
+        renderSourceAccessBanner();
+      });
       $("toggle-guide-btn").addEventListener("click", () => $("ov-onboarding-card").classList.toggle("ov-hidden"));
       $("dismiss-onboarding-btn").addEventListener("click", dismissOnboarding);
       $("toast-close-pin").addEventListener("click", unpinHoverToast);
@@ -3146,13 +3422,38 @@
         window.addEventListener("mouseup", onUp);
       });
 
+      $("runtime-issue-banner")?.addEventListener("click", () => {
+        state.logFilter = "issue";
+        setTab("logs");
+        renderLogsTab();
+      });
+
       $("reset-btn").addEventListener("click", async () => {
         unpinHoverToast(); clearResultPin();
-        state.bpActiveNodeIds = new Set(); state.bpSelectedNodeId = null;
-        state.expandedNetIds.clear(); state.replayOpenId = null;
-        await apiJson("/api/traces/reset", { method: "POST" }).catch(() => {});
-        state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], observedEnvKeys: [] };
-        renderLogsTab(); renderDbTab(); renderBlueprintBoard();
+        try {
+          await apiJson("/api/traces/reset", { method: "POST" });
+        } catch (err) {
+          updatePipeline("ui", `초기화 실패: ${err.message}`);
+          return;
+        }
+        state.execPath = [];
+        state.execPinnedAt = null;
+        state.execStatusMsg = "";
+        state.lastHoverMeta = null;
+        state.pinnedMeta = null;
+        state.userLockedFile = false;
+        state.bpActiveNodeIds = new Set();
+        state.bpSelectedNodeId = null;
+        state.expandedNetIds.clear();
+        state.replayOpenId = null;
+        state.replayStatusMap.clear();
+        state.resolvedStacks.clear();
+        state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], observedEnvKeys: [] };
+        updatePipeline("ui", "기록이 초기화되었습니다");
+        renderSourceAccessBanner();
+        renderLogsTab();
+        renderDbTab();
+        renderBlueprintBoard();
       });
 
       window.addEventListener("keydown", (e) => {
@@ -3175,7 +3476,7 @@
       state.graph = graph;
       state.allNodeById = new Map((graph.nodes || []).map((n) => [n.id, n]));
       state.envData = envData;
-      state.traces = traces;
+      mergeTraceSnapshot(traces);
       state.sourceCache.clear();
 
       const rootRoute = matchRouteNode(state.currentRoute);
@@ -3205,39 +3506,88 @@
       }
     }
 
+    function updateLiveBadgesOnly() {
+      renderRuntimeIssueBanner();
+      const logCount = (state.traces.requests?.length || 0) + (state.traces.events?.length || 0);
+      $("badge-logs").textContent = String(logCount);
+      const dbCount = (state.traces.transactions?.length || 0) + (state.traces.remoteDbOps?.length || 0);
+      $("badge-db").textContent = String(dbCount);
+    }
+
     function scheduleSseRender() {
       if (state.sseRenderRaf) return;
       state.sseRenderRaf = requestAnimationFrame(() => {
         state.sseRenderRaf = null;
-        renderLogsTab(); renderDbTab(); renderEnvTab();
+        updateLiveBadgesOnly();
+        if (state.activeTab === "logs") renderLogsTab();
+        else if (state.activeTab === "db") renderDbTab();
+        else if (state.activeTab === "env") renderEnvTab();
         if (state.execPinnedAt) updatePipeline();
       });
     }
 
     function subscribeStream() {
       if (typeof EventSource === "undefined") return;
+      if (state.es) { try { state.es.close(); } catch (_) {} }
       const es = new EventSource("/api/stream");
-      es.onmessage = (ev) => {
+      state.es = es;
+      es.onmessage = async (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.kind === "reset") {
-            state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], observedEnvKeys: [] };
+          if (msg.kind === "hello") {
+            const wasConnected = state.sseEverConnected;
+            state.sseEverConnected = true;
+            updateModeChrome();
+            if (wasConnected) {
+              const snap = await apiJson("/api/traces").catch(() => null);
+              if (snap) mergeTraceSnapshot(snap);
+            }
+          } else if (msg.kind === "reset") {
+            state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], observedEnvKeys: [] };
           } else if (msg.kind === "event" && msg.event) {
-            state.traces.events.push(msg.event);
+            capPush(state.traces.events, msg.event, 500);
           } else if (msg.kind === "request-start" && msg.request) {
-            state.traces.requests.push(msg.request);
-            if (msg.raceAlert) state.traces.raceAlerts.push(msg.raceAlert);
+            capPush(state.traces.requests, msg.request, 200);
+            if (msg.raceAlert) {
+              state.traces.raceAlerts = state.traces.raceAlerts || [];
+              upsertByKey(state.traces.raceAlerts, msg.raceAlert, "id", 50);
+            }
           } else if (msg.kind === "request-end" && msg.request) {
-            const idx = state.traces.requests.findIndex((r) => r.traceId === msg.request.traceId);
-            if (idx >= 0) state.traces.requests[idx] = msg.request;
-            else state.traces.requests.push(msg.request);
+            upsertByKey(state.traces.requests, msg.request, "traceId", 200);
           } else if (msg.kind === "server-span" && msg.transaction) {
-            const idx = state.traces.transactions.findIndex((t) => t.txId === msg.transaction.txId);
-            if (idx >= 0) state.traces.transactions[idx] = msg.transaction;
-            else state.traces.transactions.push(msg.transaction);
+            upsertByKey(state.traces.transactions, msg.transaction, "txId", 100);
+          } else if (msg.kind === "remote-db-op" && msg.op) {
+            state.traces.remoteDbOps = state.traces.remoteDbOps || [];
+            capPush(state.traces.remoteDbOps, msg.op, 120);
+          } else if (msg.kind === "race-alert" && msg.raceAlert) {
+            state.traces.raceAlerts = state.traces.raceAlerts || [];
+            upsertByKey(state.traces.raceAlerts, msg.raceAlert, "id", 50);
+          } else if (msg.kind === "race-revoked" && msg.alertId) {
+            state.traces.raceAlerts = (state.traces.raceAlerts || []).filter((a) => a.id !== msg.alertId);
+          } else if (msg.kind === "runtime-issue" && msg.issue) {
+            state.traces.runtimeIssues = state.traces.runtimeIssues || [];
+            const idx = state.traces.runtimeIssues.findIndex((i) => i.fingerprint === msg.issue.fingerprint || i.id === msg.issue.id);
+            if (idx >= 0) state.traces.runtimeIssues[idx] = msg.issue;
+            else capPush(state.traces.runtimeIssues, msg.issue, 50);
+          } else if (msg.kind === "runtime-issue-resolved" && msg.fingerprint) {
+            state.traces.runtimeIssues = (state.traces.runtimeIssues || []).filter((i) => i.fingerprint !== msg.fingerprint);
           }
           scheduleSseRender();
         } catch (_) {}
+      };
+      es.onerror = async () => {
+        try {
+          const checkRes = await fetch("/api/config", { credentials: "same-origin" });
+          if (checkRes.status === 401 || checkRes.status === 403) {
+            $("ov-mode-dot").className = "ov-dot is-err";
+            $("ov-mode-text").textContent = "세션 만료 · 재인증";
+            updatePipeline("ui", "세션이 만료되었습니다. CLI #token URL로 다시 열어 주세요.");
+            es.close();
+            return;
+          }
+        } catch (_) {}
+        $("ov-mode-dot").className = "ov-dot";
+        $("ov-mode-text").textContent = "SSE 재연결 중...";
       };
     }
 
@@ -3266,8 +3616,8 @@
       }
 
       try {
-        await loadLiveData(false);
         subscribeStream();
+        await loadLiveData(false);
         updatePipeline("ui", state.config.proxyRunning ? "프록시 연결됨 — 요소를 호버하거나 조작하세요" : "정적 AST 분석 완료");
       } catch (err) {
         $("static-coverage-note").textContent = `로컬 서버 세션 인증이 필요합니다 (${err.message}). CLI가 출력한 #token URL로 접속해 주세요.`;

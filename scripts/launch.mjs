@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Start (or reuse) an Open View Studio for a project and print its URL.
 // Used by the Claude Code / Codex plugin; also runnable by hand:
-//   node scripts/launch.mjs [--project <dir>] [--target http://127.0.0.1:3000] [--port 4317] [--stop] [--json]
+//   node scripts/launch.mjs [--project <dir>] [--target http://127.0.0.1:3001] [--proxy-port 3000] [--port 4317] [--stop] [--json]
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -24,14 +24,57 @@ const say = (o) => {
   console.log(`Open View Studio ${o.reused ? '(already running)' : 'started'}: ${o.url}`);
   console.log(`Project: ${o.project}`);
   console.log(o.target ? `Live dev server: ${o.target} (proxied at ${o.proxyUrl})` : 'No dev server detected: static analysis only. Start your dev server, then run again or pass --target http://127.0.0.1:<port>.');
+  if (o.target && o.proxyUrl) {
+    console.log('  Tip: Google/Kakao OAuth redirect_uri mismatch? Start app on :3001 and pass --proxy-port 3000.');
+  }
   console.log('DB tracing (optional): start your dev server with these environment variables:');
   console.log(`  NODE_OPTIONS=--import ${o.preload}`);
   console.log(`  OPEN_VIEW_INGEST_URL=${o.ingestUrl}`);
   console.log(`  OPEN_VIEW_TOKEN=${o.token}`);
 };
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const readState = () => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return null; } };
+const alive = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+const isSafeStatePath = (p) => {
+  try {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) return false;
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
+    return true;
+  } catch {
+    return true;
+  }
+};
+const ensurePrivateStateDir = () => {
+  if (fs.existsSync(stateDir)) {
+    const st = fs.lstatSync(stateDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('Unsafe state directory (symlink or non-directory).');
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error('State directory not owned by current user.');
+    try { fs.chmodSync(stateDir, 0o700); } catch {}
+  } else {
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  }
+};
+const readState = () => {
+  try {
+    if (!isSafeStatePath(stateFile)) return null;
+    const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.pid) || !Number.isInteger(raw.port)) return null;
+    if (raw.url && !/^http:\/\/127\.0\.0\.1:\d+\/#token=[0-9a-f]+$/i.test(raw.url)) return null;
+    return raw;
+  } catch { return null; }
+};
+const isOpenViewPort = async (port) => {
+  if (!(await portOpen(port, '127.0.0.1'))) return false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/config`, { signal: AbortSignal.timeout(800) });
+    return res.status === 401 || res.status === 200;
+  } catch {
+    return false;
+  }
+};
 
 const portOpen = (port, host) => new Promise((resolve) => {
   const s = net.connect({ port, host });
@@ -102,16 +145,17 @@ async function waitForUrl(logFile, ms, expectProxy) {
 async function main() {
   const prev = readState();
   if (args.includes('--stop')) {
-    const running = prev && alive(prev.pid);
+    const running = prev && alive(prev.pid) && (await isOpenViewPort(prev.port));
     if (running) process.kill(prev.pid);
-    fs.rmSync(stateFile, { force: true });
+    if (isSafeStatePath(stateFile)) fs.rmSync(stateFile, { force: true });
     // Windows keeps the log locked for a moment after the kill.
+    const logPath = stateFile.replace(/\.json$/, '.log');
     for (let i = 0; i < 20; i++) {
-      try { fs.rmSync(stateFile.replace(/\.json$/, '.log'), { force: true }); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
+      try { if (isSafeStatePath(logPath)) fs.rmSync(logPath, { force: true }); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
     }
     return say({ stopped: Boolean(running) });
   }
-  const running = Boolean(prev && alive(prev.pid) && (await portOpen(prev.port, '127.0.0.1')));
+  const running = Boolean(prev && alive(prev.pid) && (await isOpenViewPort(prev.port)));
   if (args.includes('--status')) {
     // Read-only check for the Claude Code band: never starts anything.
     const webProject = fs.existsSync(path.join(project, 'package.json'));
@@ -124,11 +168,13 @@ async function main() {
   let port = Number(opt('--port')) || 4317;
   while (!(await portFree(port)) && port < 4417) port += 1;
 
-  fs.mkdirSync(stateDir, { recursive: true });
+  ensurePrivateStateDir();
   const logFile = stateFile.replace(/\.json$/, '.log');
-  const out = fs.openSync(logFile, 'w');
+  if (!isSafeStatePath(logFile)) throw new Error('Refusing symlinked log file path.');
+  const out = fs.openSync(logFile, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC, 0o600);
   const serverArgs = [path.join(root, 'server.mjs'), '--project', project, '--port', String(port)];
-  if (target) serverArgs.push('--target', target, '--proxy-port', '0');
+  const proxyPort = opt('--proxy-port') ?? '0';
+  if (target) serverArgs.push('--target', target, '--proxy-port', String(proxyPort));
   const child = spawn(process.execPath, serverArgs, { cwd: root, detached: true, stdio: ['ignore', out, out], windowsHide: true });
   child.unref();
 
@@ -138,7 +184,8 @@ async function main() {
     preload: pathToFileURL(path.join(root, 'lib', 'preload.mjs')).href,
     ingestUrl: `http://127.0.0.1:${started.port}/api/ingest`,
   };
-  fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+  if (!isSafeStatePath(stateFile)) throw new Error('Refusing symlinked state file path.');
+  fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 });
   say({ ...state, reused: false });
 }
 

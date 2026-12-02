@@ -20,31 +20,44 @@ function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let rejected = false;
     req.on('data', (chunk) => {
+      if (rejected) return;
       size += chunk.length;
       if (size > maxBytes) {
+        rejected = true;
+        req.pause();
         const err = new Error('Request payload exceeds 64KB limit.');
         err.statusCode = 413;
         reject(err);
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (rejected) return;
       if (!chunks.length) {
         resolve({});
         return;
       }
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err = new Error('JSON body must be an object.');
+          err.statusCode = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed);
       } catch {
         const err = new Error('Invalid JSON request body.');
         err.statusCode = 400;
         reject(err);
       }
     });
-    req.on('error', (err) => reject(err));
+    req.on('error', (err) => {
+      if (!rejected) reject(err);
+    });
   });
 }
 
@@ -69,6 +82,7 @@ export function createServer({
 } = {}) {
   let scanPromise = null;
   let lastGraph = null;
+  let graphSeq = 0;
   let proxyInstance = null;
   let activeTargetUrl = targetUrl || null;
   let activeProxyInfo = null;
@@ -86,10 +100,11 @@ export function createServer({
   async function ensureGraph(force = false) {
     if (!force && lastGraph) return lastGraph;
     if (!scanPromise || force) {
+      const seq = ++graphSeq;
       scanPromise = scanProject(project)
         .then((g) => {
-          lastGraph = g;
-          return g;
+          if (seq === graphSeq) lastGraph = g;
+          return lastGraph || g;
         })
         .finally(() => {
           scanPromise = null;
@@ -123,6 +138,7 @@ export function createServer({
       : `http://127.0.0.1:${currentPort()}`;
 
     if (proxyInstance) {
+      proxyInstance.setUiOrigin(uiOrigin);
       activeTargetUrl = proxyInstance.setTarget(nextUrl);
       activeProxyInfo = proxyInstance.getInfo();
       return activeProxyInfo;
@@ -267,6 +283,7 @@ export function createServer({
           }
           if (url.pathname === '/api/traces/reset') {
             traceHub.clear();
+            proxyInstance?.clearReplayCache?.();
             return send(200, { ok: true });
           }
           if (url.pathname === '/api/sourcemap/resolve') {
@@ -279,7 +296,9 @@ export function createServer({
           if (url.pathname === '/api/graph/refresh-file') {
             const body = await readJsonBody(req);
             const targetFile = typeof body?.file === 'string' ? body.file : '';
-            lastGraph = await scanSingleFileUpdate(lastGraph, project, targetFile);
+            const seq = ++graphSeq;
+            const updated = await scanSingleFileUpdate(lastGraph, project, targetFile);
+            if (seq === graphSeq) lastGraph = updated;
             return send(200, { ok: true, file: targetFile, graph: lastGraph });
           }
           if (url.pathname === '/api/replay') {
@@ -290,6 +309,9 @@ export function createServer({
             const entry = proxyInstance.getReplayableRequest(String(body?.traceId || ''));
             if (!entry) {
               return send(404, { error: 'Original request not found in replay cache.' });
+            }
+            if (entry.bodyTruncated) {
+              return send(409, { error: 'Cannot safely replay request because body exceeded 256KB capture limit.' });
             }
             const count = Number(body?.count ?? 1);
             if (!Number.isInteger(count) || count < 1 || count > 5) {
@@ -314,7 +336,7 @@ export function createServer({
               const r = await fetch(targetEndpoint, {
                 method: entry.method,
                 headers: { ...fwdHeaders, 'x-open-view-trace': runTraceId },
-                body: isMutating && entry.body !== null ? entry.body : undefined,
+                body: isMutating && entry.bodyBuffer !== null ? entry.bodyBuffer : undefined,
                 signal: AbortSignal.timeout(8000),
               });
               await r.arrayBuffer().catch(() => {});
@@ -324,7 +346,12 @@ export function createServer({
                 durationMs: Math.round((performance.now() - t0) * 10) / 10,
               };
             });
-            const results = await Promise.all(runs);
+            const settled = await Promise.allSettled(runs);
+            const results = settled.map((s) =>
+              s.status === 'fulfilled'
+                ? s.value
+                : { traceId: null, status: 500, error: s.reason?.message || 'Replay request failed' }
+            );
             return send(200, {
               ok: true,
               method: entry.method,
