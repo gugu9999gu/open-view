@@ -16,9 +16,8 @@ export async function connectTargetProxy(targetUrl) {
 }
 
 export async function loadLiveData(forceScan = false) {
-  const [config, envData, traces] = await Promise.all([
+  const [config, traces] = await Promise.all([
     apiJson("/api/config"),
-    apiJson("/api/env"),
     apiJson("/api/traces"),
   ]);
   const connChanged = applyConfig(config);
@@ -29,7 +28,6 @@ export async function loadLiveData(forceScan = false) {
     state.vpH = 844;
   }
   state.chaosRules = Array.isArray(config.chaosRules) ? config.chaosRules : [];
-  state.envData = envData;
   mergeTraceSnapshot(traces);
   state.sourceCache.clear();
   hooks.updateModeChrome?.();
@@ -38,7 +36,6 @@ export async function loadLiveData(forceScan = false) {
   }
   hooks.renderChaosBannerAndList?.();
   hooks.refreshSessionsList?.();
-  hooks.renderEnvTab?.();
   hooks.renderDbTab?.();
   hooks.renderLogsTab?.();
   hooks.renderProjectTab?.();
@@ -47,6 +44,17 @@ export async function loadLiveData(forceScan = false) {
     const frame = $("live-proxy-frame");
     if (connChanged || !frame.src || frame.src === "about:blank") hooks.loadActiveProxyFrames?.({ includeHiddenSecondary: connChanged });
   }
+
+  const envPromise = apiJson("/api/env")
+    .then((envData) => {
+      if (envData) {
+        state.envData = envData;
+        hooks.renderEnvTab?.();
+        hooks.renderDbTab?.();
+        hooks.renderProjectTab?.();
+      }
+    })
+    .catch(() => null);
 
   const graphPromise = apiJson(`/api/graph${forceScan ? "?refresh=1" : ""}`).then(async (graph) => {
     state.graph = graph;
@@ -86,7 +94,7 @@ export async function loadLiveData(forceScan = false) {
     .catch(() => null);
 
   const flowPromise = hooks.refreshPageFlow ? hooks.refreshPageFlow({ refresh: forceScan }).catch(() => null) : Promise.resolve(null);
-  await Promise.all([graphPromise, designPromise, provPromise, flowPromise]);
+  await Promise.all([envPromise, graphPromise, designPromise, provPromise, flowPromise]);
 }
 
 export function updateLiveBadgesOnly() {

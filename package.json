@@ -1,6 +1,6 @@
 {
   "name": "open-view",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "private": true,
   "description": "Local inspector for web dev servers: hover-to-source, per-element execution paths, database transaction tracing, unused code.",
   "type": "module",

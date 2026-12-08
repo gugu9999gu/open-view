@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanProject, scanSingleFileUpdate } from './lib/scanner.mjs';
+import { startScanWorker } from './lib/scan-worker.mjs';
 import { readProjectSource, inspectEnvMetadata } from './lib/source-reader.mjs';
 import { TraceHub } from './lib/trace-hub.mjs';
 import { createTargetProxy, isLoopbackTarget } from './lib/proxy.mjs';
@@ -111,6 +112,9 @@ export function createServer({
 } = {}) {
   let activeProject = project;
   let scanPromise = null;
+  let scanHandle = null;
+  let scanDir = null;
+  let scanNeedsFollowUp = false;
   let lastGraph = null;
   let graphSeq = 0;
   let designCache = null;
@@ -210,20 +214,50 @@ export function createServer({
     return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
   };
 
+  function cancelActiveScan() {
+    scanNeedsFollowUp = false;
+    if (scanHandle) {
+      const h = scanHandle;
+      scanHandle = null;
+      h.cancel();
+    }
+    scanPromise = null;
+    scanDir = null;
+  }
+
   async function ensureGraph(force = false) {
     if (!force && lastGraph) return lastGraph;
-    if (!scanPromise || force) {
-      const seq = ++graphSeq;
-      scanPromise = scanProject(activeProject)
-        .then((g) => {
-          if (seq === graphSeq) lastGraph = g;
-          return lastGraph || g;
-        })
-        .finally(() => {
-          scanPromise = null;
-        });
+    const dir = activeProject;
+    if (scanPromise && scanDir === dir) {
+      if (force) scanNeedsFollowUp = true;
+      const first = await scanPromise;
+      if (force && activeProject === dir) {
+        if (scanNeedsFollowUp) return ensureGraph(true);
+        if (scanPromise && scanDir === dir) return scanPromise;
+      }
+      return first;
     }
-    return scanPromise;
+    scanNeedsFollowUp = false;
+    const seq = ++graphSeq;
+    const handle = startScanWorker(dir);
+    scanHandle = handle;
+    scanDir = dir;
+    const p = handle.promise
+      .then((g) => {
+        if (activeProject === dir && seq === graphSeq) lastGraph = g;
+        return lastGraph || g;
+      })
+      .finally(() => {
+        if (scanPromise === p) {
+          scanPromise = null;
+          scanHandle = null;
+          scanDir = null;
+        }
+      });
+    // Suppress unhandled rejection if cancelActiveScan() terminates an obsolete scan worker.
+    p.catch(() => {});
+    scanPromise = p;
+    return p;
   }
 
   async function ensurePublicFiles(force = false) {
@@ -272,17 +306,19 @@ export function createServer({
     if (!force && designCache && designCache._snapKey === snapKey) {
       return designCache;
     }
+    const dir = activeProject;
     if (!designPromise || force) {
       const seq = ++designSeq;
-      designPromise = scanDesignSources(activeProject, snapshots)
+      const p = scanDesignSources(dir, snapshots)
         .then((res) => {
           res._snapKey = snapKey;
-          if (seq === designSeq) designCache = res;
+          if (activeProject === dir && seq === designSeq) designCache = res;
           return designCache || res;
         })
         .finally(() => {
-          designPromise = null;
+          if (designPromise === p) designPromise = null;
         });
+      designPromise = p;
     }
     return designPromise;
   }
@@ -324,7 +360,7 @@ export function createServer({
             designPromise = null;
             ++designSeq;
             if (!lastGraph || files.length > 15) {
-              await ensureGraph(true);
+              await ensureGraph(true).catch(() => {});
               traceHub.broadcast({ kind: 'graph-updated', files, fullScan: true });
               return;
             }
@@ -427,7 +463,7 @@ export function createServer({
     }
     lastGraph = null;
     ++graphSeq;
-    scanPromise = null;
+    cancelActiveScan();
     designCache = null;
     designPromise = null;
     ++designSeq;
@@ -1246,6 +1282,7 @@ export function createServer({
     if (watcher) {
       watcher.close();
     }
+    cancelActiveScan();
     await managedDev.stop();
     if (mobileBridge) {
       await mobileBridge.close();

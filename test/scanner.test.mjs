@@ -4,6 +4,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { scanProject, routePattern, apiRoutePattern } from '../lib/scanner.mjs';
+import { startScanWorker } from '../lib/scan-worker.mjs';
+import { languageStats } from '../lib/languages.mjs';
+import { readProjectSource } from '../lib/source-reader.mjs';
 import { authorizedHost } from '../server.mjs';
 
 test('route and API route patterns preserve dynamic parameters', () => {
@@ -211,4 +214,50 @@ test('route entry files are read before maxFiles truncation', async () => {
   } finally {
     await fs.rm(d, { recursive: true, force: true });
   }
+});
+
+test('readProjectSource allows oversized route entry files up to 2MB while keeping 512KB cap on non-route files', async () => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'open-view-src-cap-'));
+  try {
+    await fs.mkdir(path.join(d, 'src/app/orders'), { recursive: true });
+    await fs.mkdir(path.join(d, 'src/lib'), { recursive: true });
+    const bigText = 'export const x = "' + 'a'.repeat(560 * 1024) + '";\n';
+    await fs.writeFile(path.join(d, 'src/app/orders/page.tsx'), bigText);
+    await fs.writeFile(path.join(d, 'src/lib/huge.ts'), bigText);
+    const pageSrc = await readProjectSource(d, 'src/app/orders/page.tsx');
+    assert.ok(pageSrc.entries[0].text.length > 512 * 1024);
+    await assert.rejects(() => readProjectSource(d, 'src/lib/huge.ts'), (err) => err.statusCode === 413);
+  } finally {
+    await fs.rm(d, { recursive: true, force: true });
+  }
+});
+
+test('languageStats skips backup, scratchpad, and docs dump directories', async () => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'open-view-lang-'));
+  try {
+    await fs.mkdir(path.join(d, 'src'), { recursive: true });
+    await fs.mkdir(path.join(d, '_backups'), { recursive: true });
+    await fs.mkdir(path.join(d, 'scratchpad'), { recursive: true });
+    await fs.mkdir(path.join(d, 'commerce_api_docs'), { recursive: true });
+    await fs.writeFile(path.join(d, 'src/index.ts'), 'export const app: number = 1;\n');
+    await fs.writeFile(path.join(d, '_backups/dump.sql'), 'SELECT 1;\n'.repeat(5000));
+    await fs.writeFile(path.join(d, 'scratchpad/old.js'), 'var a = 1;\n'.repeat(5000));
+    await fs.writeFile(path.join(d, 'commerce_api_docs/sample.js'), 'var b = 2;\n'.repeat(5000));
+    const stats = await languageStats(d);
+    assert.deepEqual(stats.languages.map((l) => l.name), ['TypeScript']);
+    assert.equal(stats.languages[0].percent, 100);
+  } finally {
+    await fs.rm(d, { recursive: true, force: true });
+  }
+});
+
+test('startScanWorker produces identical graph output off-thread', async () => {
+  const demo = path.resolve('examples/demo-project');
+  const direct = await scanProject(demo);
+  const handle = startScanWorker(demo);
+  const workerGraph = await handle.promise;
+  assert.equal(workerGraph.coverage.files, direct.coverage.files);
+  assert.equal(workerGraph.nodes.length, direct.nodes.length);
+  assert.equal(workerGraph.edges.length, direct.edges.length);
+  assert.equal(workerGraph.unused.total, direct.unused.total);
 });

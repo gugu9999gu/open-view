@@ -264,3 +264,37 @@ export async function POST() {
     await fs.rm(projDir, { recursive: true, force: true });
   }
 });
+
+test('concurrent /api/graph?refresh=1, /api/flow, and /api/config coalesce cleanly off-thread without losing cached graph', async () => {
+  const demo = path.resolve('examples/demo-project');
+  const ov = createServer({ project: demo, port: 0, watch: false });
+  await new Promise((resolve) => ov.server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = ov.server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { Authorization: `Bearer ${ov.token}` };
+    const [cfgRes, g1Res, g2Res, flowRes] = await Promise.all([
+      fetch(`${base}/api/config`, { headers }),
+      fetch(`${base}/api/graph`, { headers }),
+      fetch(`${base}/api/graph?refresh=1`, { headers }),
+      fetch(`${base}/api/flow`, { headers }),
+    ]);
+    assert.equal(cfgRes.status, 200);
+    assert.equal(g1Res.status, 200);
+    assert.equal(g2Res.status, 200);
+    assert.equal(flowRes.status, 200);
+    const g1 = await g1Res.json();
+    const g2 = await g2Res.json();
+    const fl = await flowRes.json();
+    assert.ok(g1.coverage.files > 0);
+    assert.equal(g2.coverage.files, g1.coverage.files);
+    assert.ok(Array.isArray(fl.pages));
+    // Follow-up /api/flow must reuse cached graph immediately.
+    const t0 = performance.now();
+    const warmFlow = await fetch(`${base}/api/flow`, { headers });
+    assert.equal(warmFlow.status, 200);
+    assert.ok(performance.now() - t0 < 2000, 'warm /api/flow must not trigger a fresh full scan');
+  } finally {
+    await ov.close();
+  }
+});
