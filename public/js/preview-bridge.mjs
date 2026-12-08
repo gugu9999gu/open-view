@@ -293,6 +293,8 @@ export function sanitizeBridgePayload(raw) {
   }
   if (out.tag !== undefined) out.tag = clampS(String(out.tag || "div"), 40) || "div";
   if (out.role !== undefined) out.role = clampS(String(out.role || "container"), 30) || "container";
+  if (out.from !== undefined) out.from = clampS(String(out.from || ""), 200);
+  if (out.cause !== undefined) out.cause = clampS(String(out.cause || ""), 32);
   if (out.route !== undefined) out.route = clampS(String(out.route || "/"), 240);
   if (out.ovSrc !== undefined && out.ovSrc !== null) out.ovSrc = clampS(String(out.ovSrc), 240);
   if (out.className !== undefined) out.className = typeof out.className === "string" ? out.className.slice(0, 240) : "";
@@ -357,6 +359,20 @@ window.addEventListener("message", async (e) => {
     }
     return;
   }
+  if (type === "page-snapshot") {
+    if (!isSecondaryFrame && e.data.payload && typeof e.data.payload === "object") {
+      apiJson("/api/page-snapshots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(e.data.payload) })
+        .then(() => hooks.refreshPageFlow?.({ refresh: false }))
+        .catch(() => {});
+    }
+    return;
+  }
+  if (type === "rt-batch") {
+    if (!isSecondaryFrame && e.data.payload && typeof e.data.payload === "object") {
+      hooks.onLiveBatch?.(e.data.payload);
+    }
+    return;
+  }
   const payload = sanitizeBridgePayload(e.data.payload);
   if (type === "bridge-ready") {
     state.bridgeReadyReceived = true;
@@ -364,6 +380,7 @@ window.addEventListener("message", async (e) => {
     $("ov-bridge-warn").classList.add("ov-hidden");
     syncRoute(payload.route || "/", { sourceFrameWindow: e.source });
     requestDesignCapture();
+    if (state.liveActive) sendBridgeControl("ov:rt-start", { windowMs: 200 });
     return;
   }
   if (type === "key") {

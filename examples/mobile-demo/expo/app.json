@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "OVExpoDemo",
+    "slug": "ov-expo-demo",
+    "scheme": "ovdemo",
+    "android": {
+      "package": "com.example.ovdemo"
+    },
+    "ios": {
+      "bundleIdentifier": "com.example.ovdemo"
+    }
+  }
+}

@@ -1,6 +1,13 @@
-# 구현 상태 — 0.7.0 (0.9 로드맵 Phase 1~4 통합 완료)
+# 구현 상태 — 0.7.0 + 모바일 앱 지원 (0.9 로드맵 Phase 1~4 + Mobile M1~M3 통합 완료)
 
 ## 구현된 것
+
+- **모바일 앱 지원 (`lib/mobile-detector.mjs`, `lib/mobile-scanner.mjs`, `lib/mobile-devices.mjs`, `lib/mobile-vm.mjs`, `lib/redact.mjs`, `public/js/panel-mobile.mjs`)**:
+  - **스택 자동 감지 & 정적 스캔 (Phase M1)**: React Native / Expo (`app.json`, Expo Router `app/**`, React Navigation, JSX `testID`/`accessibilityLabel`), Flutter (`pubspec.yaml`, `.dart` 화면/위젯/라우트/`String.fromEnvironment`), Capacitor / Ionic, Native Android (`AndroidManifest.xml`, Kotlin/Java Activity/Fragment/`@Composable`, Layout XML `@+id/`, `BuildConfig`), Native iOS (SwiftUI `View`/`UIViewController`, `ProcessInfo.environment`)를 추가 npm 의존성 없이 스캔해 블루프린트 `screen` 노드·UI 요소·환경변수 참조로 병합. `.gradle`/`.gradle.kts`/`.xml`/`.yaml` 소스 조회 시 시크릿 줄 단위 마스킹 및 `.properties`/`.plist`/`.jks`/`.keystore` 열람 차단.
+  - **로컬 디바이스 브리지 & `MOBILE LIVE` 뷰어 (Phase M2)**: `adb` / macOS `xcrun simctl` / `flutter` 자동 탐색 및 미설치 시 우아한 폴백(안내 패널 + 정적/블루프린트 정상 동작). `execFile`/`spawn`(`shell: false`) 화이트리스트 실행, 시리얼/UDID 정규식 검증, TCP `adb` 기본 읽기 전용(`controllable: false`), 터치/스와이프 좌표 경계·초당 10회 레이트 제한·ASCII 텍스트 전용·안전 키코드 화이트리스트, Android `uiautomator dump` 비밀번호 텍스트 공백화 + PII 마스킹 + 3단계 소스 매칭(`id`/`symbol`/`text`), `adb logcat` 1,000줄 링 버퍼 스트리밍, `adb reverse` 허용 포트 제한. `/api/mobile/screen` 픽셀 응답은 Studio 세션 쿠키 전용(`ETag` 304, MCP/CLI 비노출), 모바일 앱용 `/api/ingest`는 Studio 세션 토큰과 분리된 전용 `ingestToken` 지원.
+  - **Studio UI & 4개 언어 i18n**: 왼쪽 뷰어 `웹 프리뷰` / `디바이스(모바일)` 전환(`#mobile-view-switch`), `MOBILE LIVE` 모드 배지, 터치/스와이프/Back/Home/Refresh/텍스트 전송/UI 트리 오버레이 클릭 → 소스 점프, 실행 로그 `모바일` 필터, 블루프린트 `SCREEN` 노드, 환경변수 소스 배지(`BuildConfig` 등), 언어/스택 지원 매트릭스 4행 추가, `ko`/`en`/`ja`/`zh` 4개 언어 100% 키·플레이스홀더 일치.
+  - **MCP & CLI & VM 브리지 (Phase M3)**: 읽기 전용 MCP 도구 4종(`get_mobile_status`, `get_mobile_devices`, `get_mobile_ui_tree`, `get_mobile_logs`, 총 13개), `--inspect mobile|devices|screen|mobile-logs`, `scripts/launch.mjs --mobile` / `--device <id>` (Expo Web / Flutter Web / Ionic Serve / Metro 자동 실행), Android WebView `localabstract` 소켓 파서 및 Flutter VM Service (`127.0.0.1` 루프백 전용) WebSocket 클라이언트.
+  - **합성 모바일 데모 픽스처**: `examples/mobile-demo/{expo,flutter,android,ios}` (`com.example.ovdemo`, 비밀값/PII 0건).
 
 - **Phase 1 — 안정성·보안·모듈화 (`lib/watcher.mjs`, `lib/esm-hooks.mjs`, `public/bridge.js`, `public/styles.css`, `public/js/*.mjs`)**:
   - `public/index.html`을 `public/styles.css` + ES 모듈 13개(`public/js/*.mjs`, 무의존 4개 언어 `i18n.mjs` 포함) + 독립 `public/bridge.js`로 분리하고 Studio 서버에 엄격한 CSP 헤더와 화이트리스트 정적 경로 서빙(`/`, `/styles.css`, `/js/[a-z0-9-]+.mjs`)을 적용.
@@ -56,14 +63,19 @@
   - `#snap=` 북마크 URL 검증 복원 + 본문 제외 마스킹 JSON 스냅샷 내보내기, `Replay` 컨트롤 바, `LIVE PROXY` / `STATIC AST` / `LIVE SERVER` 구분 유지.
   - 4개 표시 언어 전환(`한국어 (ko)`, `English (en)`, `日本語 (ja)`, `中文 (zh)`): 상단 언어 선택기(`#ov-locale-select`)와 설정 팝오버(`.ui-locale-btn`)로 새로고침 없이 전 패널을 즉시 재렌더링하며 `localStorage` (`ov_ui_locale_v1`)와 `#snap=` `lang`에 저장.
 
+- **페이지 흐름 노드맵 (`lib/flow-scanner.mjs`, `lib/flow-graph.mjs`, `public/js/panel-pageflow.mjs`, `GET /api/flow`, `/api/flow/logs`, `/api/flow/thumbnail`)**: `pages` 탭 페이지·허브·이동 경로 노드맵, 흐름 로그 터미널(관측), 페르소나 렌즈별 접근 권한 판정. MCP `get_page_flow`·`get_flow_findings`·`get_page_access`, `--inspect flow|flow-issues|access`.
+- **실시간 실행 시각화 (`lib/realtime-sdk.mjs`, `public/rt-probe.js`, `public/js/panel-live.mjs`, `public/js/live-shapes.mjs`, `GET /api/live`, `POST /api/live/ingest`)**: `LIVE` 모드 Live Dock(FPS·프레임 시간·활성 소스·핫 함수·감시값), 블루프린트/소스 실행 heat, 실행 로그 터미널, opt-in `instrument` 함수 호출 계측(`lib/source-loader.mjs`, 헤더는 순환 import 시 TDZ 오류를 피하려고 `var __ovH`), 예제 `examples/realtime-demo/`. MCP `get_live_activity`·`get_live_watches`, `--inspect live|watches`.
+- **git 브랜치·워크트리 표시 + 개발서버 전환 (`lib/git-worktree.mjs`, `public/js/panel-git.mjs`, `GET /api/git`, `POST /api/git/switch`)**: `/api/config`의 `git` 요약(2초 캐시), 헤더 브랜치 버튼(브랜치·워크트리·미커밋 표시)과 팝오버(워크트리 목록·실행 중 개발서버 포트·로컬 브랜치 검색). 워크트리 전환은 같은 저장소 `git worktree list` 경로와 `git-common-dir` 일치만 허용(그 외 403), 브랜치 전환은 로컬 `refs/heads` 존재·이름 검증(400)·미커밋 변경 시 409 `DIRTY_WORKTREE`, 다른 워크트리에 체크아웃된 브랜치는 그 워크트리로 이동(`preferWorktree: false`면 409 `BRANCH_IN_OTHER_WORKTREE`). `restartDev` 시 대상 워크트리의 개발서버를 빈 루프백 포트로 시작(이미 실행 중이면 연결)하고 Studio 종료 시 프로세스 트리까지 정리. git은 모두 `execFile`(셸 없음). MCP `get_git_workspace`(총 19개), `--inspect git`.
+
 ## 아직 구현하지 않은 것
 
 Three.js/WebGL/게임엔진 3D 장면 추적, 다중 프로젝트 동시 워크스페이스, 운영 배포.
 
 ## 검증 범위
 
-- `npm test` (전체 테스트 파일 14개, **78건 통과 / 0 실패**): 기존 56건 회귀 테스트 + 신규 5개 스위트(`test/phase1-fixes.test.mjs`, `test/mcp-and-provenance.test.mjs`, `test/db-adapters-waterfall.test.mjs`, `test/frameworks-chaos-sqlite.test.mjs`, `test/i18n.test.mjs`) 통과.
-- 퍼블릭 릴리스 정합성 검증: `scripts/export-public-release.mjs --dry-run`으로 `PUBLIC_ALLOWLIST` 복사본에서 `PRIVACY_PATTERNS` 위반 0건, 구문 검사(`node --check`) 통과, 격리 `npm ci` + `npm test` 78/78 통과.
+- `npm test` (전체 테스트 파일 20개, **94건 통과 / 0 실패**): 기존 78건 회귀 테스트 + 신규 모바일 6개 스위트(`test/mobile-detector.test.mjs`, `test/mobile-scanner.test.mjs`, `test/mobile-devices.test.mjs`, `test/mobile-server.test.mjs`, `test/mobile-studio.test.mjs`, `test/mobile-mcp.test.mjs`) 통과.
+- 퍼블릭 릴리스 정합성 검증: `scripts/export-public-release.mjs --dry-run`으로 `PUBLIC_ALLOWLIST` 복사본에서 `PRIVACY_PATTERNS` 위반 0건(신규 `.dart`/`.kt`/`.swift`/`.xml`/`.gradle.kts` 포함), 구문 검사(`node --check`) 통과, 격리 `npm ci` + `npm test` 94/94 통과.
+- 모바일 실기기/에뮬레이터 검증 상태: `adb`/`xcrun` 외부 명령 실행·화면 PNG·UI 트리 매칭·`logcat`·입력 보안 경계는 가짜 러너(`test/helpers/fake-runner.mjs`) 기반 결정적 단위·통합 테스트와 모바일 픽스처 대상 라이브 스튜디오 브라우저 점검으로 검증했으며, 실제 물리 기기·에뮬레이터 연결 E2E는 미검증(해당 기기 연결 시 확인 필요).
 - Next.js + Supabase/Firebase 및 Next.js + PostgreSQL/Drizzle 기반 웹 앱(대상 앱 수정 없음) 대상 라이브 검증: 실시간 트레이스·DB 쿼리/트랜잭션(`COMMIT`, `FOR UPDATE`, 원격 `READ`/`WRITE`)·런타임 이슈·Next.js Dev Overlay 배지 포착, 환경변수 마스킹 및 비밀값 노출 0건, 디자인 소스 분류(공통 컴포넌트·래퍼 보호 vs 개별 중복 탐지) 정상 동작을 확인했다.
 - 실제 Next.js 서비스 앱(대상 앱 수정 없음)을 Open View로 띄운 브라우저 확인: 로그인·호버 소스 매칭·입력(`INPUT`/`CHANGE`) 상태 추적·Replay 실행과 실시간 DB 트랜잭션 스윔레인 포착을 확인했다.
 - 신뢰성 대조 테스트 (2026-12-01): 일회용 Postgres 18(모든 문장 로그) + Next.js 15·Drizzle·postgres.js 대상 앱을 Open View로 띄워, Postgres가 실제로 실행한 기록과 Open View 표시를 비교했다. SQL 문장·순서, 트랜잭션 결과(커밋·롤백), `FOR UPDATE` 잠금 대기, 동시 요청 20건의 요청별 귀속, 커밋 후 쿼리, 전체 문장 수(70=70)가 일치했다. 프록시 투명성(3MB 다운로드·2MB 업로드 바이트 동일, Set-Cookie, SSE 비버퍼링, 리다이렉트), 비밀값 비노출, 실제 마우스 호버·입력·체크박스 상태 기록도 정답과 일치했다. 이 과정에서 고친 결함은 리다이렉트 이탈(`localhost` 별칭), 토큰 불일치 시 DB 기록 무음 누락, 목록·표 요소 줄 번호 누락, 경로 이벤트 이름 표시(`<undefined>`)다. 대조 스크립트는 로컬 경로에 의존해 저장소에 넣지 않았다.

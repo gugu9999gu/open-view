@@ -40,12 +40,14 @@ export function renderUnusedTab() {
 const LANG_COLORS = { TypeScript: "#3178c6", JavaScript: "#f1e05a", CSS: "#563d7c", SCSS: "#c6538c", Less: "#1d365d", HTML: "#e34c26", Vue: "#41b883", Svelte: "#ff3e00", Astro: "#ff5a03", Python: "#3572a5", Go: "#00add8", Rust: "#dea584", Java: "#b07219", Kotlin: "#a97bff", Swift: "#f05138", Ruby: "#701516", PHP: "#4f5d95", "C#": "#178600", C: "#555555", "C++": "#f34b7d", Dart: "#00b4ab", SQL: "#e38c00", Shell: "#89e051", PowerShell: "#012456" };
 const SUPPORT_COLORS = {
   full: "var(--success)",
+  device: "var(--success)",
   view: "var(--accent)",
+  static: "var(--accent)",
   proxy: "var(--warning)",
   na: "var(--muted)",
   none: "var(--muted)",
 };
-const LANG_LEVEL = { TypeScript: "full", JavaScript: "full", HTML: "view", CSS: "view", SCSS: "view", Less: "view", Vue: "proxy", Svelte: "proxy", Astro: "proxy", Python: "proxy", Go: "proxy", Ruby: "proxy", PHP: "proxy", Java: "proxy", Kotlin: "proxy", "C#": "proxy", Rust: "proxy", SQL: "na", Shell: "na", PowerShell: "na", Swift: "none", Dart: "none", C: "none", "C++": "none" };
+const LANG_LEVEL = { TypeScript: "full", JavaScript: "full", HTML: "view", CSS: "view", SCSS: "view", Less: "view", Vue: "proxy", Svelte: "proxy", Astro: "proxy", Python: "proxy", Go: "proxy", Ruby: "proxy", PHP: "proxy", Java: "static", Kotlin: "static", "C#": "proxy", Rust: "proxy", SQL: "na", Shell: "na", PowerShell: "na", Swift: "static", Dart: "static", C: "none", "C++": "none" };
 
 export function renderProjectTab() {
   const L = state.graph?.languages;
@@ -76,9 +78,13 @@ export function renderProjectTab() {
   const matrix = [
     { name: "TypeScript · JavaScript (JSX/TSX)", level: "full", detail: t("project.m1") },
     { name: "DB / ORM (PostgreSQL · Prisma · MySQL · SQLite · Redis · MongoDB · Neon)", level: "full", detail: t("project.m2") },
+    { name: "React Native · Expo", level: "device", detail: t("project.mRn") },
+    { name: "Flutter (Dart)", level: "device", detail: t("project.mFlutter") },
+    { name: "Android Native (Kotlin/Java) · Capacitor / Ionic", level: "device", detail: t("project.mAndroid") },
+    { name: "iOS Native (Swift / SwiftUI)", level: "static", detail: t("project.mIos") },
     { name: "HTML · CSS · SCSS", level: "view", detail: t("project.m3") },
     { name: "Vue · Svelte · Astro", level: "proxy", detail: t("project.m4") },
-    { name: "Python · Go · Ruby · PHP · Java · C#", level: "proxy", detail: t("project.m5") },
+    { name: "Python · Go · Ruby · PHP · C#", level: "proxy", detail: t("project.m5") },
     { name: t("project.m6Name"), level: "none", detail: t("project.m6") },
   ];
   $("support-list").innerHTML = matrix.map((s) => `<div class="p-2 rounded border bg-card text-xs ov-stack-1">

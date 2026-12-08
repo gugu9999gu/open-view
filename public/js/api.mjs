@@ -22,11 +22,20 @@ export async function loadLiveData(forceScan = false) {
     apiJson("/api/traces"),
   ]);
   const connChanged = applyConfig(config);
+  hooks.renderGitHeaderBadge?.();
+  if (config?.mobile?.webPreview?.available && config.proxyRunning && !state.hasSavedVp) {
+    state.vpPreset = "mobile";
+    state.vpW = 390;
+    state.vpH = 844;
+  }
   state.chaosRules = Array.isArray(config.chaosRules) ? config.chaosRules : [];
   state.envData = envData;
   mergeTraceSnapshot(traces);
   state.sourceCache.clear();
   hooks.updateModeChrome?.();
+  if (config?.mobile?.detected || config?.mobile?.selectedDevice || state.viewerMode === "device") {
+    hooks.refreshMobileStatus?.({ refreshDevices: false });
+  }
   hooks.renderChaosBannerAndList?.();
   hooks.refreshSessionsList?.();
   hooks.renderEnvTab?.();
@@ -76,7 +85,8 @@ export async function loadLiveData(forceScan = false) {
     })
     .catch(() => null);
 
-  await Promise.all([graphPromise, designPromise, provPromise]);
+  const flowPromise = hooks.refreshPageFlow ? hooks.refreshPageFlow({ refresh: forceScan }).catch(() => null) : Promise.resolve(null);
+  await Promise.all([graphPromise, designPromise, provPromise, flowPromise]);
 }
 
 export function updateLiveBadgesOnly() {
@@ -124,7 +134,7 @@ export function subscribeStream() {
           if (snap) mergeTraceSnapshot(snap);
         }
       } else if (msg.kind === "reset") {
-        state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], provenanceAlerts: [], queryDiagnostics: [], streamFrames: [], observedEnvKeys: [] };
+        state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], provenanceAlerts: [], queryDiagnostics: [], streamFrames: [], mobileLogs: [], observedEnvKeys: [] };
         state.waterfallCache.clear();
       } else if (msg.kind === "event" && msg.event) {
         capPush(state.traces.events, msg.event, 500);
@@ -165,6 +175,12 @@ export function subscribeStream() {
       } else if (msg.kind === "stream-frame" && msg.frame) {
         state.traces.streamFrames = state.traces.streamFrames || [];
         capPush(state.traces.streamFrames, msg.frame, 120);
+      } else if (msg.kind === "mobile-log" || msg.kind === "mobile-devices") {
+        hooks.onMobileStreamMessage?.(msg);
+      } else if (msg.kind === "flow-updated" || msg.kind === "flow-log" || msg.kind === "page-snapshot") {
+        hooks.onFlowStreamMessage?.(msg);
+      } else if (msg.kind === "live-digest" && msg.digest) {
+        if (!state.liveActive) hooks.onLiveBatch?.(msg.digest);
       } else if (msg.kind === "chaos-updated" && Array.isArray(msg.rules)) {
         state.chaosRules = msg.rules;
         hooks.renderChaosBannerAndList?.();
@@ -180,14 +196,23 @@ export function subscribeStream() {
           if (state.activeSourceFile) await hooks.renderSourceCodeViewer?.();
           hooks.renderSourceAccessBanner?.();
           if (state.activeTab === "flowmap") hooks.renderBlueprintBoard?.();
+          hooks.refreshPageFlow?.({ refresh: false });
           hooks.renderUnusedTab?.();
           hooks.renderProjectTab?.();
         }).catch(() => {});
+      } else if (msg.kind === "git-switched") {
+        if (msg.config?.project !== state.config?.project || msg.config?.targetUrl !== state.config?.targetUrl) {
+          hooks.onGitSwitched?.(msg);
+        } else {
+          if (msg.config) applyConfig(msg.config);
+          hooks.renderGitHeaderBadge?.();
+        }
       } else if (msg.kind === "env-updated") {
         Promise.all([apiJson("/api/env"), apiJson("/api/config")]).then(([envData, cfg]) => {
           state.envData = envData;
           applyConfig(cfg);
           hooks.updateModeChrome?.();
+          hooks.renderGitHeaderBadge?.();
           hooks.renderEnvTab?.();
           hooks.renderDbTab?.();
         }).catch(() => {});

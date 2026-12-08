@@ -51,13 +51,17 @@ export function renderEnvTab() {
       const eln = normalizeSafeInt(l.line, 1);
       return `<button data-env-file="${escapeHtml(l.file)}" data-env-line="${eln}" class="ov-ctrl ov-ctrl-sm font-mono">${escapeHtml(l.file.split("/").pop())}:${eln}</button>`;
     }).join(" ") || `<span class="text-muted">-</span>`;
+    const srcObjs = [...new Set((v.locations || []).map((l) => l.sourceObj).filter((s) => s && s !== "process.env"))];
+    const srcBadge = srcObjs.length
+      ? ` <span class="ov-pill text-10">${escapeHtml(srcObjs[0])}</span>`
+      : "";
     const statusPill = v.observed
       ? `<span class="ov-pill text-success"><span class="ov-dot is-ok"></span>${escapeHtml(t("env.statusObserved"))}</span>`
       : v.configured
         ? `<span class="ov-pill text-accent">${escapeHtml(t("env.statusConfigured"))}</span>`
         : `<span class="ov-pill">${escapeHtml(t("env.statusCodeRef"))}</span>`;
     return `<tr>
-      <td class="py-2 px-3 font-mono font-semibold">${escapeHtml(v.key)}</td>
+      <td class="py-2 px-3 font-mono font-semibold">${escapeHtml(v.key)}${srcBadge}</td>
       <td class="py-2 px-3 font-mono text-sub">${escapeHtml(v.maskedValue)}</td>
       <td class="py-2 px-3 flex flex-wrap gap-1">${locs}</td>
       <td class="py-2 px-3">${statusPill}</td>

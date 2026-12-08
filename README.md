@@ -1,6 +1,6 @@
 # Open View
 
-내 웹 개발서버를 그대로 띄워 놓고, 화면의 요소를 가리키거나 누르면 **어떤 코드가 실행되고 어떤 API·DB 처리로 이어지는지** 바로 보여 주는 로컬 개발 도구입니다. 모든 것이 내 컴퓨터(127.0.0.1) 안에서만 돌아갑니다.
+내 웹·모바일 개발서버나 로컬 모바일 기기·에뮬레이터를 그대로 띄워 놓고, 화면의 요소를 가리키거나 누르면 **어떤 코드가 실행되고 어떤 API·DB 처리로 이어지는지** 바로 보여 주는 로컬 개발 도구입니다. 모든 것이 내 컴퓨터(127.0.0.1) 안에서만 돌아갑니다.
 
 ## 시연 영상 · 동작 미리보기
 
@@ -150,6 +150,8 @@ Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰�
 | 옵션 | 뜻 |
 |---|---|
 | `--target http://127.0.0.1:<포트>` | 연결할 개발서버를 직접 지정 |
+| `--mobile` | 모바일 프로젝트에서 Expo Web / Flutter Web / Ionic Serve 또는 Metro 실행을 우선 선택 |
+| `--device <기기 ID>` | 연결할 로컬 Android 시리얼 또는 iOS 시뮬레이터 UDID 미리 선택 |
 | `--no-dev` | Studio만 켜기 (개발서버는 켜지 않음) |
 | `--dev-only` | 개발서버만 켜기 (Studio가 켜져 있으면 거기에 연결) |
 | `--stop` | 이 프로젝트의 Studio와 Open View가 켠 개발서버 끄기 |
@@ -157,8 +159,8 @@ Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰�
 | `--port <번호>` | Studio 포트 (기본 4317, 쓰는 중이면 다음 빈 포트) |
 | `--project <폴더>` | 현재 폴더가 아닌 다른 프로젝트 열기 |
 | `--json` | 결과를 JSON 한 줄로 출력 |
-| `--mcp` | 읽기 전용 MCP 서버(stdio)로 실행. AI 에이전트가 상태·런타임 오류·트레이스·DB 트랜잭션·Race·출처 의심·미사용 코드·디자인 중복을 마스킹된 형태로 조회 |
-| `--inspect <주제> [--json]` | MCP 없이 터미널에서 한 번 조회. 주제: `status`, `issues`, `pinned`, `traces`, `db`, `race`, `provenance`, `unused`, `design` (Studio가 꺼져 있으면 정적 분석 결과) |
+| `--mcp` | 읽기 전용 MCP 서버(stdio)로 실행. AI 에이전트가 상태·런타임 오류·트레이스·DB 트랜잭션·Race·출처 의심·미사용 코드·디자인 중복·모바일 상태/기기/UI 트리/로그·페이지 흐름/접근 권한·실시간 실행/감시값·git 브랜치/워크트리(19개 도구)를 마스킹된 형태로 조회 |
+| `--inspect <주제> [--json]` | MCP 없이 터미널에서 한 번 조회. 주제: `status`, `issues`, `focus`, `traces`, `db`, `race`, `provenance`, `unused`, `design`, `mobile`, `devices`, `screen`, `mobile-logs`, `flow`, `flow-issues`, `access`, `live`, `watches`, `git` (Studio가 꺼져 있으면 정적 분석 결과) |
 
 개발서버 포트는 `.claude/launch.json` → `package.json`의 `dev`/`start` 스크립트(`-p`, `--port`) → 프레임워크 기본 포트(Next.js 3000, Vite 5173 등) 순서로, **실제로 열려 있는 포트만** 찾습니다. 같은 프로젝트에서 다시 실행하면 이미 켜진 Studio를 그대로 씁니다.
 
@@ -187,6 +189,19 @@ Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰�
 - **프레임워크 확장**: Next.js Server Actions, React Router v7/Remix, TanStack Router, Express/Fastify/Hono 라우트, Vue·Svelte·Astro 호버 소스 매핑.
 - **표시 언어 전환 (한국어 · English · 日本語 · 中文)**: 상단 언어 선택기와 설정 팝오버에서 새로고침 없이 즉시 전환하며 `localStorage`와 `#snap=` 북마크 URL에 저장됩니다.
 
+### 0.7.0 이후 추가된 것
+
+- **페이지 흐름 노드맵**: `pages` 탭에서 페이지·허브·이동 경로를 노드맵으로 보고, 하단 흐름 로그 터미널에서 실제 이동·접근 결과(관측)를 확인합니다. 페르소나 렌즈(`all`/`anon`/`user`/`role:<이름>`)로 접근 권한을 비교합니다.
+- **실시간 실행 시각화 (`LIVE`)**: Live Dock에서 FPS·프레임 시간·활성 소스·자주 호출되는 함수·감시값을 보고, 블루프린트/소스 보기에 실행 빈도(heat)를 겹쳐 표시하며, 실행 로그 터미널로 최근 이벤트를 봅니다. 함수 호출 계측은 `instrument` 옵션을 켤 때만 동작합니다(예제: `examples/realtime-demo/`).
+- **git 브랜치·워크트리 표시와 개발서버 전환**: 상단 브랜치 버튼에 현재 브랜치·워크트리·미커밋 변경 표시가 나오고, 팝오버에서 다른 워크트리나 로컬 브랜치로 전환합니다. 워크트리 전환 시 그 워크트리의 개발서버를 빈 루프백 포트로 시작(또는 이미 실행 중인 서버에 연결)해 프록시를 옮기고, Studio를 끌 때 함께 종료합니다. 같은 저장소의 `git worktree list` 경로만 허용하고(그 외 403), 미커밋 변경이 있으면 브랜치 전환을 거부합니다(409 `DIRTY_WORKTREE`). API: `GET /api/git`, `POST /api/git/switch`.
+
+### 모바일 앱 지원 (`MOBILE LIVE` · 정적/디바이스 통합)
+
+- **모바일 스택 자동 감지 및 정적 스캔**: React Native / Expo (Expo Router · React Navigation · JSX `testID`/`accessibilityLabel`), Flutter (`.dart` 화면·위젯·라우트·`String.fromEnvironment`), Capacitor / Ionic, Native Android (`AndroidManifest.xml` · Kotlin/Java Activity/Fragment/`@Composable` · Layout XML `@+id/` · `BuildConfig`), Native iOS (SwiftUI `View` / `UIViewController` · `ProcessInfo.environment`)를 추가 npm 의존성 없이 스캔해 블루프린트 `SCREEN` 노드와 소스 뷰어에 연결합니다.
+- **웹 프리뷰 + 디바이스 라이브 뷰 (`MOBILE LIVE`)**: Expo Web / Flutter Web / Ionic Serve는 기존 웹 프록시(`LIVE PROXY`)와 모바일 390×844 뷰포트로 즉시 띄우고, 네이티브/기기 화면은 왼쪽 뷰어의 **디바이스(모바일)** 탭에서 로컬 `adb`(Android 에뮬레이터/USB 실시간 화면, 터치·스와이프·Back/Home·ASCII 텍스트 입력, UI 트리 오버레이 → 3단계 소스 파일 매칭, `adb logcat` 마스킹 스트리밍, `adb reverse`) 또는 macOS `xcrun simctl`(iOS 시뮬레이터 화면 보기 전용)로 확인합니다.
+- **우아한 폴백 및 보안 경계**: `adb`/`xcrun`/`flutter`가 설치되지 않은 PC에서도 오류 없이 안내 패널과 정적 분석·블루프린트·소스 보기가 정상 동작합니다. 외부 명령은 `execFile`/`spawn`(`shell: false`) 화이트리스트만 허용하고, `/api/mobile/screen` 화면 픽셀은 Studio 세션 쿠키 전용(MCP/CLI 비노출), 네트워크 `adb`(TCP) 기기는 기본 읽기 전용, 모바일 앱용 `/api/ingest`는 Studio 세션 토큰과 분리된 전용 `ingestToken`으로 보호합니다.
+- **MCP & CLI 확장**: 읽기 전용 MCP 도구 4종(`get_mobile_status`, `get_mobile_devices`, `get_mobile_ui_tree`, `get_mobile_logs`, 총 13개)과 `--inspect mobile|devices|screen|mobile-logs`를 지원합니다.
+
 `public/index.html`은 외부 리소스 없는 순수 CSS(`public/styles.css`)와 ES 모듈(`public/js/*.mjs`) UI입니다.
 
 ## 지원 언어·스택
@@ -194,12 +209,16 @@ Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰�
 | 대상 | 지원 수준 | 볼 수 있는 것 |
 |---|---|---|
 | TypeScript · JavaScript (JSX/TSX) — React, Next.js App/Pages Router, Vite(React), Node.js 서버 | 전체 지원 | 호버 소스 줄, 핸들러·상태·API·서버 경로, 미사용 코드 |
+| React Native · Expo · Capacitor / Ionic | 전체/부분 지원 | 웹 프리뷰(Expo Web / Ionic Serve) 시 전체 라이브 호버·트레이스, 네이티브 빌드 시 정적 화면·컴포넌트 AST + 로컬 `adb` 기기 화면·UI 트리 소스 매칭·`logcat` |
+| Flutter (Dart) | 부분 지원 | Dart 화면·위젯·라우트 휴리스틱 스캔, Flutter Web 프리뷰, 로컬 `adb`/iOS 시뮬레이터 화면, VM Service(`127.0.0.1`) 조회 |
+| Native Android (Kotlin · Java · Layout XML) | 부분 지원 | `AndroidManifest.xml`·Activity/Composable·`@+id/` 정적 스캔, 로컬 `adb` 실시간 화면·터치·UI 트리 3단계 소스 매칭·`logcat`·`adb reverse` |
+| Native iOS (Swift · SwiftUI) | 부분 지원 | SwiftUI `View`/`UIViewController` 정적 스캔, macOS 로컬 `xcrun simctl` 시뮬레이터 화면 보기 전용 (Windows/Linux는 정적 분석) |
 | PostgreSQL — postgres.js, pg, Drizzle | 전체 지원 | 대상 앱 수정 없이 요청별 쿼리·트랜잭션·잠금 |
 | Prisma · mysql2 · SQLite · Redis · MongoDB/mongoose · Neon | 지원 | 대상 앱 수정 없이 요청별 쿼리(값 비노출)·N+1/중복/Slow 진단 |
 | HTML · CSS · SCSS | 화면 표시 | 프록시된 화면 위 요소 호버·위치 |
 | Vue · Svelte · Astro | 부분 지원 | 화면·요청·콘솔, 호버 소스 매핑과 `.vue`/`.svelte`/`.astro` 소스 열람 |
 | Python · Go · Ruby · PHP · Java · C# 웹 서버 | 프록시 수준 | 화면·요청·콘솔. 서버·DB 기록은 `/api/ingest`로 직접 보내면 표시 |
-| 모바일 네이티브 · 게임 엔진 · 비HTTP 앱 | 미지원 | 웹 개발서버용 도구 |
+| 게임 엔진 · 비HTTP 데스크톱 앱 | 미지원 | 웹·모바일 개발용 도구 |
 
 ## 고급: 서버를 직접 실행
 

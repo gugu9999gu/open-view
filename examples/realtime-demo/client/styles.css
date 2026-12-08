@@ -1,0 +1,29 @@
+:root { color-scheme: dark; --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --sub: #9aa3b2; --accent: #5aa9ff; --good: #46c37b; --bad: #ff6b6b; --warn: #f5b84b; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+.topbar { display: flex; align-items: center; gap: 24px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+.nav { display: flex; gap: 4px; }
+.nav a { color: var(--sub); text-decoration: none; padding: 6px 10px; border-radius: 6px; }
+.nav a:hover, .nav a.active { color: var(--text); background: var(--panel); }
+.app { padding: 20px; max-width: 1100px; margin: 0 auto; }
+.toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 16px; }
+.toggle button { background: transparent; color: var(--sub); border: 0; padding: 8px 14px; cursor: pointer; font: inherit; }
+.toggle button[aria-pressed="true"] { background: var(--panel); color: var(--text); }
+.hud { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 10px; color: var(--sub); }
+.hud b { color: var(--text); font-variant-numeric: tabular-nums; }
+canvas { display: block; width: 100%; max-width: 960px; background: #12151b; border: 1px solid var(--line); border-radius: 8px; }
+label.check { display: inline-flex; gap: 6px; align-items: center; color: var(--sub); margin-left: auto; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+.panel h2 { margin: 0 0 10px; font-size: 14px; color: var(--sub); font-weight: 600; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+td { padding: 2px 6px; }
+td.bid { color: var(--good); } td.ask { color: var(--bad); }
+ul.tasks { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; }
+ul.tasks li { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.st-running { color: var(--warn); } .st-done { color: var(--good); } .st-failed { color: var(--bad); }
+.actions { display: flex; gap: 8px; }
+.actions button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; cursor: pointer; font: inherit; }
+.muted { color: var(--sub); }
+[hidden] { display: none !important; }
+@media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }

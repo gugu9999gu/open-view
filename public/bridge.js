@@ -978,24 +978,31 @@
   setTimeout(scanFrameworkIssues, 800);
   setTimeout(scanFrameworkIssues, 2200);
 
-  // SPA Route hooks (single unified hook for route sync + design capture)
+  // SPA Route hooks (single unified hook for route sync + design capture + page thumbnail capture)
+  var lastTrackedRoute = location.pathname;
+  function emitRouteChange(cause) {
+    var next = location.pathname;
+    var prev = lastTrackedRoute;
+    lastTrackedRoute = next;
+    post('route', { route: next, from: prev, cause: cause });
+    if (typeof scheduleDesignCapture === 'function') scheduleDesignCapture(700);
+    if (typeof schedulePageSnapshot === 'function') schedulePageSnapshot(1200);
+  }
   function wrapHistoryMethod(fn) {
     var orig = history[fn];
     if (typeof orig !== 'function') return;
     history[fn] = function () {
       var r = orig.apply(this, arguments);
-      post('route', { route: location.pathname });
-      if (typeof scheduleDesignCapture === 'function') scheduleDesignCapture(700);
+      emitRouteChange(fn === 'replaceState' ? 'replace' : 'push');
       return r;
     };
   }
   wrapHistoryMethod('pushState');
   wrapHistoryMethod('replaceState');
   window.addEventListener('popstate', function () {
-    post('route', { route: location.pathname });
-    if (typeof scheduleDesignCapture === 'function') scheduleDesignCapture(650);
+    emitRouteChange('pop');
   });
-  window.addEventListener('hashchange', function () { post('route', { route: location.pathname }); });
+  window.addEventListener('hashchange', function () { emitRouteChange('hash'); });
 
   // Blueprint selection in Studio -> outline every matching element (boxes follow scroll/resize).
   var syncBoxes = [];
@@ -1107,11 +1114,14 @@
       .replace(/\b01[016789]-?\d{3,4}-?\d{4}\b/g, '010-••••-••••')
       .replace(/\b\d{10,}\b/g, '••••••••••');
   }
-  function cloneWithStyles(rootEl) {
+  function cloneWithStyles(rootEl, opts) {
+    var pageMode = Boolean(opts && opts.pageMode);
+    var maxNodes = pageMode ? 600 : 320;
+    var maxOut = pageMode ? 96000 : 46000;
     var nodes = 0;
-    var budget = 30000;
+    var budget = pageMode ? 72000 : 30000;
     function walkClone(node) {
-      if (nodes >= 320 || budget <= 0) return null;
+      if (nodes >= maxNodes || budget <= 0) return null;
       if (node.nodeType === 3) {
         return document.createTextNode(maskSafeText(node.nodeValue || ''));
       }
@@ -1120,6 +1130,47 @@
       if (node.id === '__ov_hover_box__' || node.id === '__ov_standalone_host__') return null;
       if (tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED' || tag === 'LINK' || tag === 'META') return null;
       nodes += 1;
+      if (pageMode && tag === 'IMG') {
+        var ph = document.createElement('div');
+        try {
+          var ir = node.getBoundingClientRect();
+          ph.setAttribute('style', 'display:inline-block;background:#26262a;border-radius:4px;width:' + Math.max(16, Math.round(ir.width || 48)) + 'px;height:' + Math.max(16, Math.round(ir.height || 32)) + 'px;');
+        } catch (err) {
+          ph.setAttribute('style', 'display:inline-block;background:#26262a;width:48px;height:32px;');
+        }
+        budget -= 120;
+        return ph;
+      }
+      if (pageMode && tag === 'CANVAS') {
+        var cWrap = document.createElement('div');
+        var dataUrl = '';
+        try {
+          var cr = node.getBoundingClientRect();
+          var cw = Math.min(320, Math.max(40, Math.round(cr.width || node.width || 240)));
+          var ch = Math.min(200, Math.max(30, Math.round((cr.height || node.height || 140) * (cw / Math.max(1, cr.width || node.width || cw)))));
+          var tmp = document.createElement('canvas');
+          tmp.width = cw;
+          tmp.height = ch;
+          var tctx = tmp.getContext('2d');
+          if (tctx) {
+            tctx.drawImage(node, 0, 0, cw, ch);
+            dataUrl = tmp.toDataURL('image/jpeg', 0.6);
+          }
+        } catch (err) {
+          dataUrl = '';
+        }
+        if (dataUrl && dataUrl.indexOf('data:image/jpeg;base64,') === 0 && dataUrl.length < 28000) {
+          var imgEl = document.createElement('img');
+          imgEl.setAttribute('src', dataUrl);
+          imgEl.setAttribute('style', 'display:block;max-width:100%;height:auto;border-radius:4px;');
+          cWrap.appendChild(imgEl);
+          budget -= dataUrl.length;
+        } else {
+          cWrap.setAttribute('style', 'display:block;background:#1f2430;border:1px solid #333;border-radius:4px;min-height:80px;');
+          budget -= 120;
+        }
+        return cWrap;
+      }
       var copy = document.createElement(node.tagName.toLowerCase());
       var attrs = node.attributes || [];
       for (var i = 0; i < attrs.length; i++) {
@@ -1157,7 +1208,7 @@
       }
       budget -= 40 + String(copy.getAttribute('class') || '').length;
       var kids = node.childNodes || [];
-      for (var k = 0; k < kids.length && nodes < 320 && budget > 0; k++) {
+      for (var k = 0; k < kids.length && nodes < maxNodes && budget > 0; k++) {
         var c = walkClone(kids[k]);
         if (c) copy.appendChild(c);
       }
@@ -1165,7 +1216,7 @@
     }
     var res = walkClone(rootEl);
     if (!res) return '';
-    return res.outerHTML.slice(0, 46000);
+    return res.outerHTML.slice(0, maxOut);
   }
   function classifyBlockKind(el, sym, cls) {
     var role = (el.getAttribute && el.getAttribute('role')) || '';
@@ -1321,10 +1372,32 @@
     dsCaptureTimer = setTimeout(ovCaptureDesignSnapshots, typeof delayMs === 'number' ? delayMs : 650);
     dsLateTimer = setTimeout(ovCaptureDesignSnapshots, 2200);
   }
+  var pfSnapTimer = null;
+  function ovCapturePageSnapshot() {
+    try {
+      if (!document.body) return;
+      var html = cloneWithStyles(document.body, { pageMode: true });
+      if (!html) return;
+      post('page-snapshot', {
+        route: location.pathname,
+        html: html,
+        viewport: { w: window.innerWidth || 1280, h: window.innerHeight || 800 },
+        capturedAt: new Date().toISOString()
+      });
+    } catch (err) {}
+  }
+  function schedulePageSnapshot(delayMs) {
+    clearTimeout(pfSnapTimer);
+    pfSnapTimer = setTimeout(ovCapturePageSnapshot, typeof delayMs === 'number' ? delayMs : 1200);
+  }
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
     scheduleDesignCapture(700);
+    schedulePageSnapshot(1200);
   } else {
-    window.addEventListener('DOMContentLoaded', function () { scheduleDesignCapture(700); });
+    window.addEventListener('DOMContentLoaded', function () {
+      scheduleDesignCapture(700);
+      schedulePageSnapshot(1200);
+    });
   }
 
   window.addEventListener('message', function (e) {
@@ -1351,6 +1424,12 @@
         e.data.names.slice(0, 800).forEach(function (n) { if (typeof n === 'string') DS_NAMES[n] = 1; });
       }
       ovCaptureDesignSnapshots();
+    } else if (e.data.type === 'pf:capture') {
+      ovCapturePageSnapshot();
+    } else if (typeof e.data.type === 'string' && e.data.type.indexOf('ov:rt-') === 0) {
+      if (window.__OPEN_VIEW_RT_CTRL__ && typeof window.__OPEN_VIEW_RT_CTRL__.handleControl === 'function') {
+        window.__OPEN_VIEW_RT_CTRL__.handleControl(e.data);
+      }
     }
   });
 

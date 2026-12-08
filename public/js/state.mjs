@@ -45,7 +45,11 @@ function savePref(key, val) {
   } catch (_) {}
 }
 
+const hasSavedVp = (() => {
+  try { return typeof window !== "undefined" && typeof localStorage !== "undefined" && localStorage.getItem("ov_vp_v2") !== null; } catch { return false; }
+})();
 const savedVp = loadSavedPref("ov_vp_v2", { preset: "fill", w: 390, h: 844, scaleMode: "fit" });
+const savedViewerMode = loadSavedPref("ov_viewer_mode_v1", null);
 const savedDims = loadSavedPref("ov_studio_dims_v2", { workspaceH: 760, sourceH: 360, bpH: 460, rightPct: 54 });
 const savedTheme = loadSavedPref("ov_ui_theme_v2", "dark");
 const savedEditor = loadSavedPref("ov_ide_editor_v1", "vscode");
@@ -56,20 +60,55 @@ export const state = {
   uiTheme: savedTheme === "light" ? "light" : "dark",
   locale: savedLocale,
   ideEditor: savedEditor === "cursor" ? "cursor" : "vscode",
-  config: { project: "", projectName: "open-view", mode: "static", targetUrl: null, proxyUrl: null, proxyRunning: false, bridgeNonce: "", remoteDb: { detected: false, providers: [] } },
+  config: { project: "", projectName: "open-view", mode: "static", targetUrl: null, proxyUrl: null, proxyRunning: false, bridgeNonce: "", remoteDb: { detected: false, providers: [] }, mobile: { detected: false, primary: null, stacks: [], webPreview: { available: false, kind: null }, selectedDevice: null } },
+  hasSavedVp,
+  viewerMode: savedViewerMode === "device" ? "device" : "web",
+  viewerModeUserSet: savedViewerMode === "web" || savedViewerMode === "device",
+  mobileStatus: null,
+  mobileMode: "operate",
+  mobileScreen: { w: 1080, h: 2400, etag: "" },
+  mobileUiTree: null,
+  mobileHoveredNodeId: null,
   graph: null,
   provenanceData: null,
+  gitData: null,
   chaosRules: [],
   savedSessions: [],
   envData: { envFilesDetected: [], variables: [], dbConnections: [], envDiagnostics: [] },
   designData: null,
+  pageFlow: null,
+  pfLens: "all",
+  pfPersona: "unlabeled",
+  pfIssueFilter: null,
+  pfClusterGroups: false,
+  pfSearch: "",
+  pfScale: 0.85,
+  pfPanX: 12,
+  pfPanY: 12,
+  pfSelectedPageId: null,
+  pfSelectedEdgeId: null,
+  pfOpenCodeIds: new Set(),
+  flowLogs: [],
+  pfTermFilter: "all",
+  pfTermSearch: "",
+  pfTermOpen: true,
+  liveActive: false,
+  livePausedView: false,
+  liveScrubIdx: null,
+  liveHoverEntityId: null,
+  liveSelectedEventId: null,
+  liveRing: [],
+  liveHeat: null,
+  liveTermFilter: "all",
+  liveTermSearch: "",
+  liveTermOpen: true,
   dsReuseFilter: "all",
   dsKindFilter: "all",
   dsStyleFilter: "all",
   dsSearch: "",
   dsActiveHighlightId: null,
   dsCompareItemId: null,
-  traces: { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], provenanceAlerts: [], queryDiagnostics: [], streamFrames: [], observedEnvKeys: [] },
+  traces: { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], provenanceAlerts: [], queryDiagnostics: [], streamFrames: [], mobileLogs: [], observedEnvKeys: [] },
   sourceCache: new Map(),
 
   currentRoute: "/",
@@ -248,8 +287,11 @@ export function mergeTraceSnapshot(snap) {
     provenanceAlerts: mergeById(state.traces.provenanceAlerts, snap.provenanceAlerts, "id", 60),
     queryDiagnostics: mergeById(state.traces.queryDiagnostics, snap.queryDiagnostics, "id", 80),
     streamFrames: mergeById(state.traces.streamFrames, snap.streamFrames, "id", 80),
+    mobileLogs: mergeById(state.traces.mobileLogs, snap.mobileLogs, "id", 500),
     observedEnvKeys: Array.isArray(snap.observedEnvKeys) ? snap.observedEnvKeys : (state.traces.observedEnvKeys || []),
   };
+  if (Array.isArray(snap.flowLogs)) state.flowLogs = snap.flowLogs.slice(-250);
+  if (typeof snap.flowPersona === "string") state.pfPersona = snap.flowPersona;
 }
 
 export function tokenizeSinglePass(line, regex, getCls) {
@@ -276,14 +318,18 @@ export function highlightLine(rawLine, lang = "ts") {
     const re = /(--.*$)|('[^']*')|\b(SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|BEGIN|COMMIT|ROLLBACK|FOR|UPDATE|AS|AND|OR|NOT|NULL|TRUE|FALSE)\b|\b(\d+(?:\.\d+)?)\b/gi;
     return tokenizeSinglePass(s, re, (m) => m[1] ? "tok-cmt" : m[2] ? "tok-str" : m[3] ? "tok-sql" : m[4] ? "tok-num" : null);
   }
-  const re = /(\/\/.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(<\/?[A-Za-z][A-Za-z0-9.]*)|(\b(?:import|from|export|default|async|await|function|const|let|var|return|if|else|throw|try|catch|new|typeof|for|switch|case|break)\b)|(\b(?:useState|useEffect|useReducer|NextResponse|Promise|Error|Number|String|Boolean|JSON|Object|Array)\b)|(\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_$][A-Za-z0-9_$]*(?=\s*\())/g;
+  const re = /(\/\/.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(<\/?[A-Za-z][A-Za-z0-9.]*)|(\b(?:import|from|export|default|async|await|function|const|let|var|return|if|else|throw|try|catch|new|typeof|for|switch|case|break|class|struct|enum|fun|val|override|final|extends|implements|with|package|static|public|private|protected|suspend|some)\b)|(\b(?:useState|useEffect|useReducer|NextResponse|Promise|Error|Number|String|Boolean|JSON|Object|Array|Widget|State|View|StatelessWidget|StatefulWidget|Composable|Activity|Fragment)\b)|(\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_$][A-Za-z0-9_$]*(?=\s*\())/g;
   return tokenizeSinglePass(s, re, (m) => m[1] ? "tok-cmt" : m[2] ? "tok-str" : m[3] ? "tok-tag" : m[4] ? "tok-kw" : m[5] ? "tok-type" : m[6] ? "tok-num" : m[7] ? "tok-fn" : null);
 }
 
 export async function apiJson(url, opts = {}) {
   const res = await fetch(url, { credentials: "same-origin", ...opts });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    if (data.code) err.code = data.code;
+    throw err;
+  }
   return data;
 }
 

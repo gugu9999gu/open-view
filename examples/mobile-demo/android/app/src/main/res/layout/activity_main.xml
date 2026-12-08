@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <Button
+    android:id="@+id/pay_now_btn"
+    android:text="Pay Now"
+    android:contentDescription="Submit Payment"
+    android:onClick="handlePayNow" />
+</LinearLayout>

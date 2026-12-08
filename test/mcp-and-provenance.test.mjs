@@ -11,7 +11,7 @@ import { createServer } from '../server.mjs';
 import { scanProject } from '../lib/scanner.mjs';
 import { analyzeProvenance, PROVENANCE_DISCLAIMER } from '../lib/provenance.mjs';
 import { buildVerifiedIdeUri } from '../lib/ide-opener.mjs';
-import { MCP_TOOLS, handleJsonRpcMessage, startMcpStdioServer } from '../lib/mcp-stdio.mjs';
+import { MCP_TOOLS, callOpenViewTool, handleJsonRpcMessage, startMcpStdioServer } from '../lib/mcp-stdio.mjs';
 import { runInspectCli } from '../lib/inspect-cli.mjs';
 import { buildAiContextMarkdown } from '../public/js/ai-context.mjs';
 
@@ -253,7 +253,7 @@ test('Phase 2: MCP stdio server, 9 tools, --inspect CLI, and AI context markdown
     assert.equal(initResp.result.serverInfo.name, 'open-view');
 
     const listResp = await handleJsonRpcMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, ctx);
-    assert.equal(listResp.result.tools.length, 9);
+    assert.equal(listResp.result.tools.length, 19);
     for (const t of listResp.result.tools) {
       assert.equal(t.annotations?.readOnlyHint, true, `Tool ${t.name} must be readOnlyHint: true`);
     }
@@ -303,6 +303,15 @@ test('Phase 2: MCP stdio server, 9 tools, --inspect CLI, and AI context markdown
     assert.equal(parsedInspect.studioRunning, true);
     assert.equal(parsedInspect.items.length, 1);
 
+    // 5b. get_git_workspace + --inspect git (temp project is not a git repo)
+    const gitResp = await handleJsonRpcMessage({ jsonrpc: '2.0', id: 'git', method: 'tools/call', params: { name: 'get_git_workspace', arguments: {} } }, ctx);
+    const gitData = JSON.parse(gitResp.result.content[0].text);
+    assert.equal(gitData.studioRunning, true);
+    assert.equal(typeof gitData.isGitRepo, 'boolean');
+    assert.ok(Array.isArray(gitData.worktrees) && Array.isArray(gitData.branches));
+    const gitText = await runInspectCli({ projectRoot: project, topic: 'git', studioOverride: { port, token: inst.token } });
+    assert.match(gitText, /Open View Inspect \(git\)/);
+
     // 6. Verify AI Context Markdown redaction & 8KB cap
     const md = buildAiContextMarkdown({
       projectName: 'demo',
@@ -339,6 +348,170 @@ test('Phase 2: MCP stdio server, 9 tools, --inspect CLI, and AI context markdown
     const cliJson = JSON.parse(cliResult.out);
     assert.equal(cliJson.disclaimer, PROVENANCE_DISCLAIMER);
     assert.ok(cliJson.items.some((i) => i.kind === 'fallback-catch-candidate'));
+  } finally {
+    await inst.close();
+    await fs.rm(project, { recursive: true, force: true });
+  }
+});
+
+async function makeFlowProject() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ov-flow-mcp-'));
+  for (const sub of ['admin', 'login', 'orphan-debug']) await fs.mkdir(path.join(dir, 'app', sub), { recursive: true });
+  await fs.writeFile(path.join(dir, 'app', 'page.tsx'), 'export default function Home() { return <nav><Link href="/admin">Admin</Link><Link href="/login">Login</Link><Link href="/missing">Gone</Link></nav>; }\n');
+  await fs.writeFile(path.join(dir, 'app', 'login', 'page.tsx'), 'export default function Login() { return <a href="/">Home</a>; }\n');
+  await fs.writeFile(path.join(dir, 'app', 'admin', 'page.tsx'), 'export default async function Admin() { const s = await auth(); if (s?.role !== "admin") redirect("/login"); return <a href="/">Home</a>; }\n');
+  await fs.writeFile(path.join(dir, 'app', 'orphan-debug', 'page.tsx'), 'export default function Debug() { return <div>debug</div>; }\n');
+  return dir;
+}
+
+test('Flow/live MCP tools: static fallback when Studio is stopped', async () => {
+  const project = await makeFlowProject();
+  try {
+    const flow = await callOpenViewTool('get_page_flow', {}, { projectRoot: project });
+    assert.equal(flow.studioRunning, false);
+    assert.equal(flow.basis, 'STATIC');
+    assert.ok(flow.counts.pages >= 4);
+    assert.ok(flow.pages.every((p) => typeof p.hasThumbnail === 'boolean' && !('html' in p) && !('sketch' in p)));
+    assert.ok(flow.roles.includes('admin'));
+
+    const findings = await callOpenViewTool('get_flow_findings', {}, { projectRoot: project });
+    const kinds = findings.items.map((f) => f.kind);
+    assert.ok(kinds.includes('orphan'), JSON.stringify(kinds));
+    assert.ok(kinds.includes('broken-target'), JSON.stringify(kinds));
+    assert.ok(findings.summary.some((s) => s.kind === 'orphan' && s.count >= 1));
+    const orphan = findings.items.find((f) => f.kind === 'orphan');
+    assert.ok(orphan.pages.includes('/orphan-debug'));
+    assert.match(orphan.evidence[0].file, /orphan-debug/);
+    const onlyBroken = await callOpenViewTool('get_flow_findings', { kind: 'broken-target' }, { projectRoot: project });
+    assert.ok(onlyBroken.items.every((f) => f.kind === 'broken-target'));
+
+    const access = await callOpenViewTool('get_page_access', { page: '/admin', lens: 'anon' }, { projectRoot: project });
+    assert.equal(access.found, true);
+    assert.equal(access.access.level, 'role');
+    assert.deepEqual(access.access.roles, ['admin']);
+    assert.match(access.access.evidence[0].at, /^app\/admin\/page\.tsx:\d+$/);
+    assert.equal(access.lensStatus, 'blocked');
+    const asAdmin = await callOpenViewTool('get_page_access', { page: '/admin', lens: 'role:admin' }, { projectRoot: project });
+    assert.equal(asAdmin.lensStatus, 'accessible');
+    const missing = await callOpenViewTool('get_page_access', { page: '/nope' }, { projectRoot: project });
+    assert.equal(missing.found, false);
+    assert.ok(missing.candidates.includes('/admin'));
+
+    const live = await callOpenViewTool('get_live_activity', {}, { projectRoot: project });
+    assert.equal(live.studioRunning, false);
+    assert.equal(live.running, false);
+    assert.equal(live.live, null);
+    const watches = await callOpenViewTool('get_live_watches', {}, { projectRoot: project });
+    assert.equal(watches.studioRunning, false);
+    assert.deepEqual(watches.watches, []);
+
+    // CLI topics (static)
+    const flowText = await runInspectCli({ projectRoot: project, topic: 'flow' });
+    assert.match(flowText, /Pages: \d+ · Hubs: \d+ · Edges: \d+/);
+    assert.match(flowText, /Roles: admin/);
+    const issuesText = await runInspectCli({ projectRoot: project, topic: 'flow-issues' });
+    assert.match(issuesText, /orphan \/orphan-debug \(app\/orphan-debug\/page\.tsx:1\)/);
+    const accessText = await runInspectCli({ projectRoot: project, topic: 'access', args: { page: '/admin', lens: 'anon' } });
+    assert.match(accessText, /Access: role roles=admin .*lens\(anon\)=blocked/);
+    assert.match(accessText, /at app\/admin\/page\.tsx:\d+/);
+    const liveText = await runInspectCli({ projectRoot: project, topic: 'live' });
+    assert.match(liveText, /not running/);
+    const flowJson = JSON.parse(await runInspectCli({ projectRoot: project, topic: 'flow', asJson: true }));
+    assert.equal(flowJson.studioRunning, false);
+
+    const cli = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(repoRoot, 'scripts', 'launch.mjs'), '--inspect', 'access', '--route', '/admin', '--lens', 'anon', '--project', project, '--json'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+    assert.equal(cli.code, 0, cli.err);
+    const cliJson = JSON.parse(cli.out);
+    assert.equal(cliJson.page.pattern, '/admin');
+    assert.equal(cliJson.lensStatus, 'blocked');
+  } finally {
+    await fs.rm(project, { recursive: true, force: true });
+  }
+});
+
+test('Flow/live MCP tools against a running Studio: live activity, watches, redaction, 32KB cap', async () => {
+  const project = await makeFlowProject();
+  const inst = createServer({ project, port: 0, watch: false });
+  await new Promise((r) => inst.server.listen(0, '127.0.0.1', r));
+  const port = inst.server.address().port;
+  const ctx = { projectRoot: project, studioOverride: { port, token: inst.token } };
+  try {
+    inst.traceHub.recordPageSnapshot({ route: '/', html: '<div>SNAPSHOT_HTML_MARKER</div>', viewport: { w: 800, h: 600 } });
+    for (let i = 1; i <= 5; i++) {
+      inst.traceHub.recordLiveDigest({
+        seq: i,
+        fps: 59.5,
+        level: 0,
+        frameMs: { avg: 16.7, p95: 18 },
+        sources: [{ id: 'raf:1', type: 'raf', label: 'gameLoop', hz: 60, ms: 1.2 }],
+        fns: [
+          { id: 'src/game.js:10', file: 'src/game.js', line: 10, endLine: 30, name: 'tick', calls: 60, mode: 'counted' },
+          { id: 'src/game.js:40', file: 'src/game.js', line: 40, endLine: 50, name: 'spawn', calls: 1, mode: 'counted' },
+        ],
+        watches: {
+          waveTimeLeft: 30 - i,
+          gold: 100 + i * 10,
+          enemies: [{ id: 'e1', type: 'grunt', hp: 10 - i, maxHp: 10, x: i * 5, y: 20, progress: i / 10 }],
+          profile: { email: 'player@secret.test', token: 'Bearer abcdefghijk123' },
+          big: 'x'.repeat(4000),
+        },
+        events: [{ id: `rt-ev-${i}`, name: 'damage', t: i, data: { amount: 2 }, cause: 'rt-ev-0' }],
+      });
+    }
+    inst.traceHub.recordFlowLog({ tag: 'NAV', cls: 'NAV', msg: 'navigated to /admin', route: '/admin' });
+
+    const live = await callOpenViewTool('get_live_activity', { top: 5 }, ctx);
+    assert.equal(live.studioRunning, true);
+    assert.equal(live.running, true);
+    assert.equal(live.live.fps, 59.5);
+    assert.equal(live.sources[0].label, 'gameLoop');
+    assert.equal(live.fns[0].name, 'tick');
+    assert.equal(live.fns[0].file, 'src/game.js');
+    assert.ok(live.fns[0].calls >= 60);
+    assert.ok(live.events.some((e) => e.name === 'damage' && e.cause === 'rt-ev-0'));
+    assert.ok(live.logs.some((l) => l.route === '/admin'));
+
+    const watches = await callOpenViewTool('get_live_watches', {}, ctx);
+    const byName = Object.fromEntries(watches.watches.map((w) => [w.name, w]));
+    assert.equal(byName.waveTimeLeft.value, 25);
+    assert.equal(byName.waveTimeLeft.shape.kind, 'timer');
+    assert.equal(byName.gold.shape.kind, 'counter');
+    assert.equal(byName.enemies.shape.kind, 'entity-map');
+    const one = await callOpenViewTool('get_live_watches', { name: 'gold' }, ctx);
+    assert.deepEqual(one.watches.map((w) => w.name), ['gold']);
+
+    for (const tool of ['get_page_flow', 'get_flow_findings', 'get_page_access', 'get_live_activity', 'get_live_watches']) {
+      const resp = await handleJsonRpcMessage(
+        { jsonrpc: '2.0', id: tool, method: 'tools/call', params: { name: tool, arguments: tool === 'get_page_access' ? { page: '/admin' } : {} } },
+        ctx,
+      );
+      assert.equal(resp.result.isError, false, tool);
+      const txt = resp.result.content[0].text;
+      assert.ok(Buffer.byteLength(txt, 'utf8') <= 32 * 1024, tool);
+      assert.equal(txt.includes('player@secret.test'), false, tool);
+      assert.equal(txt.includes('abcdefghijk123'), false, tool);
+      assert.equal(txt.includes('SNAPSHOT_HTML_MARKER'), false, tool);
+      const json = JSON.parse(txt);
+      assert.equal(json.studioRunning, true, tool);
+    }
+    const flow = await callOpenViewTool('get_page_flow', { lens: 'anon' }, ctx);
+    assert.equal(flow.basis, 'STATIC+OBSERVED');
+    assert.equal(flow.pages.find((p) => p.pattern === '/admin').lensStatus, 'blocked');
+
+    const liveText = await runInspectCli({ projectRoot: project, topic: 'live', studioOverride: ctx.studioOverride });
+    assert.match(liveText, /FPS: 59\.5 · Throttle: L0/);
+    assert.match(liveText, /fn tick \d+ calls \(src\/game\.js:10\)/);
+    const watchText = await runInspectCli({ projectRoot: project, topic: 'watches', studioOverride: ctx.studioOverride });
+    assert.match(watchText, /waveTimeLeft \[timer\] = 25/);
+    assert.equal(watchText.includes('player@secret.test'), false);
   } finally {
     await inst.close();
     await fs.rm(project, { recursive: true, force: true });

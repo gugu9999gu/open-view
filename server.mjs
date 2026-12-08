@@ -1,8 +1,10 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanProject, scanSingleFileUpdate } from './lib/scanner.mjs';
 import { readProjectSource, inspectEnvMetadata } from './lib/source-reader.mjs';
 import { TraceHub } from './lib/trace-hub.mjs';
@@ -15,6 +17,11 @@ import { analyzeProvenance } from './lib/provenance.mjs';
 import { buildVerifiedIdeUri } from './lib/ide-opener.mjs';
 import { ChaosEngine } from './lib/chaos.mjs';
 import { saveTraceSession, listTraceSessions, deleteTraceSession, diffTraceSessions } from './lib/trace-store.mjs';
+import { detectMobileProject } from './lib/mobile-detector.mjs';
+import { createMobileBridge, ANDROID_SERIAL_RE, IOS_UDID_RE } from './lib/mobile-devices.mjs';
+import { parseFlutterDebugUri } from './lib/mobile-vm.mjs';
+import { buildPageFlow, evaluatePersonaLens, routeMatchesPattern } from './lib/flow-graph.mjs';
+import { inspectGitWorkspace, resolveVerifiedWorktree, switchGitBranch, validateBranchName, createManagedDevController, loopbackAnswers, pathKey } from './lib/git-worktree.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -100,22 +107,101 @@ export function createServer({
   targetUrl = null,
   token = crypto.randomBytes(32).toString('hex'),
   watch = true,
+  mobile = {},
 } = {}) {
+  let activeProject = project;
   let scanPromise = null;
   let lastGraph = null;
   let graphSeq = 0;
   let designCache = null;
   let designPromise = null;
   let designSeq = 0;
+  let publicFilesCache = null;
   let remoteDbCache = null;
   let proxyInstance = null;
   let activeTargetUrl = targetUrl || null;
   let activeProxyInfo = null;
   let idleUnusedTimer = null;
   const bridgeNonce = crypto.randomBytes(16).toString('hex');
+  const ingestToken =
+    typeof mobile?.ingestToken === 'string' && /^[0-9a-f]{32,128}$/i.test(mobile.ingestToken)
+      ? mobile.ingestToken
+      : crypto.randomBytes(32).toString('hex');
   let lastIngestRejectWarnAt = 0;
   const traceHub = new TraceHub();
   const chaosEngine = new ChaosEngine();
+  let mobileDetection = activeProject ? detectMobileProject(activeProject) : { detected: false, primary: null, stacks: [], appIds: { android: null, ios: null }, dirs: { android: null, ios: null }, webPreview: { available: false, kind: null, defaultPort: null, plan: null }, metro: { expected: false, port: 8081 }, notes: [] };
+  let mobileBridge = null;
+  let selectedDeviceId = typeof mobile?.deviceId === 'string' && (ANDROID_SERIAL_RE.test(mobile.deviceId) || IOS_UDID_RE.test(mobile.deviceId)) ? mobile.deviceId : null;
+  const metroUrl = typeof mobile?.metroUrl === 'string' && isLoopbackTarget(mobile.metroUrl) ? mobile.metroUrl : null;
+  let flutterVmUri = null;
+  let devLogTailTimer = null;
+  let devLogOffset = 0;
+
+  function ensureMobileBridge() {
+    if (mobileBridge) return mobileBridge;
+    mobileBridge = createMobileBridge({
+      projectRoot: activeProject,
+      detection: mobileDetection,
+      ...(mobile?.runner ? { runner: mobile.runner } : {}),
+      ...(mobile?.tools !== undefined ? { tools: mobile.tools } : {}),
+      ...(mobile?.platform ? { platform: mobile.platform } : {}),
+      ...(mobile?.now ? { now: mobile.now } : {}),
+      allowedReversePorts: () => [
+        currentPort(),
+        activeProxyInfo?.proxyPort || null,
+        metroUrl ? Number(new URL(metroUrl).port) : (mobileDetection.metro?.expected ? mobileDetection.metro.port : null),
+      ].filter((p) => Number.isInteger(p) && p >= 1024 && p <= 65535),
+      onLog: (item) => {
+        traceHub.recordMobileLog(item);
+      },
+      onDevicesChanged: (devices) => {
+        if (selectedDeviceId && !devices.some((d) => d.id === selectedDeviceId)) {
+          selectedDeviceId = null;
+        }
+        traceHub.broadcast({ kind: 'mobile-devices', devices });
+      },
+    });
+    return mobileBridge;
+  }
+
+  if (mobile?.runner || mobile?.tools) {
+    ensureMobileBridge();
+  }
+
+  // Optional safe tailer for launcher-owned dev server log inside os.tmpdir()/open-view/
+  if (typeof mobile?.devLogPath === 'string' && mobile.devLogPath.trim()) {
+    try {
+      const stateDir = fsSync.realpathSync(path.join(os.tmpdir(), 'open-view'));
+      const lst = fsSync.lstatSync(mobile.devLogPath);
+      if (!lst.isSymbolicLink() && lst.isFile()) {
+        const realLog = fsSync.realpathSync(mobile.devLogPath);
+        const rel = path.relative(stateDir, realLog);
+        if (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)) {
+          const logChannel = mobileDetection.primary === 'flutter' ? 'FLUTTER' : 'METRO';
+          devLogTailTimer = setInterval(() => {
+            try {
+              const st = fsSync.statSync(realLog);
+              if (st.size <= devLogOffset) return;
+              const fd = fsSync.openSync(realLog, 'r');
+              const len = Math.min(32 * 1024, st.size - devLogOffset);
+              const buf = Buffer.alloc(len);
+              fsSync.readSync(fd, buf, 0, len, devLogOffset);
+              fsSync.closeSync(fd);
+              devLogOffset += len;
+              for (const rawLine of buf.toString('utf8').split(/\r?\n/)) {
+                if (!rawLine.trim()) continue;
+                const vmUri = parseFlutterDebugUri(rawLine);
+                if (vmUri) flutterVmUri = vmUri;
+                traceHub.recordMobileLog({ channel: logChannel, level: /error|exception/i.test(rawLine) ? 'error' : 'info', tag: logChannel.toLowerCase(), message: rawLine });
+              }
+            } catch {}
+          }, 1200);
+          if (typeof devLogTailTimer.unref === 'function') devLogTailTimer.unref();
+        }
+      }
+    } catch {}
+  }
 
   const sameSecret = (a, b) => {
     if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -128,7 +214,7 @@ export function createServer({
     if (!force && lastGraph) return lastGraph;
     if (!scanPromise || force) {
       const seq = ++graphSeq;
-      scanPromise = scanProject(project)
+      scanPromise = scanProject(activeProject)
         .then((g) => {
           if (seq === graphSeq) lastGraph = g;
           return lastGraph || g;
@@ -140,6 +226,46 @@ export function createServer({
     return scanPromise;
   }
 
+  async function ensurePublicFiles(force = false) {
+    if (!force && publicFilesCache) return publicFilesCache;
+    const files = new Set();
+    if (activeProject) {
+      const pubDir = path.join(activeProject, 'public');
+      const walkPub = async (dir, depth = 0) => {
+        if (depth > 4 || files.size >= 400) return;
+        let entries;
+        try {
+          entries = await fs.readdir(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const ent of entries) {
+          if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue;
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) await walkPub(full, depth + 1);
+          else if (ent.isFile()) {
+            files.add(path.relative(pubDir, full).replace(/\\/g, '/'));
+          }
+        }
+      };
+      await walkPub(pubDir, 0);
+    }
+    publicFilesCache = files;
+    return files;
+  }
+
+  async function ensurePageFlow(force = false) {
+    const g = await ensureGraph(force);
+    const publicFiles = await ensurePublicFiles(force);
+    return buildPageFlow(g, {
+      navObservations: traceHub.getNavObservations(),
+      accessObservations: traceHub.accessObservations,
+      pageSnapshots: traceHub.pageSnapshots,
+      persona: traceHub.flowPersona,
+      publicFiles,
+    });
+  }
+
   async function ensureDesignSources(force = false) {
     const snapshots = traceHub.getDesignSnapshots();
     const snapKey = snapshots.map((s) => `${s.route}:${s.capturedAt}`).join('|');
@@ -148,7 +274,7 @@ export function createServer({
     }
     if (!designPromise || force) {
       const seq = ++designSeq;
-      designPromise = scanDesignSources(project, snapshots)
+      designPromise = scanDesignSources(activeProject, snapshots)
         .then((res) => {
           res._snapKey = snapKey;
           if (seq === designSeq) designCache = res;
@@ -163,9 +289,9 @@ export function createServer({
 
   async function getRemoteDbSummary(force = false) {
     if (!force && remoteDbCache) return remoteDbCache;
-    if (!project) return { detected: false, providers: [] };
+    if (!activeProject) return { detected: false, providers: [] };
     try {
-      const meta = await inspectEnvMetadata(project, { envRefs: [], resources: [] });
+      const meta = await inspectEnvMetadata(activeProject, { envRefs: [], resources: [] });
       const remoteConns = (meta.dbConnections || []).filter((c) => c.status === 'configured-remote');
       remoteDbCache = {
         detected: remoteConns.length > 0,
@@ -190,9 +316,9 @@ export function createServer({
     if (typeof idleUnusedTimer.unref === 'function') idleUnusedTimer.unref();
   }
 
-  const watcher =
-    watch && project
-      ? createProjectWatcher(project, {
+  const makeWatcher = () =>
+    watch && activeProject
+      ? createProjectWatcher(activeProject, {
           onFilesChanged: async (files) => {
             designCache = null;
             designPromise = null;
@@ -205,7 +331,7 @@ export function createServer({
             const seq = ++graphSeq;
             let cur = lastGraph;
             for (const f of files) {
-              cur = await scanSingleFileUpdate(cur, project, f);
+              cur = await scanSingleFileUpdate(cur, activeProject, f);
             }
             if (seq === graphSeq) lastGraph = cur;
             traceHub.broadcast({ kind: 'graph-updated', files, fullScan: false });
@@ -223,6 +349,184 @@ export function createServer({
           },
         })
       : null;
+  let watcher = makeWatcher();
+  const emptyMobileDetection = () => ({ detected: false, primary: null, stacks: [], appIds: { android: null, ios: null }, dirs: { android: null, ios: null }, webPreview: { available: false, kind: null, defaultPort: null, plan: null }, metro: { expected: false, port: 8081 }, notes: [] });
+
+  // Git workspace summary for /api/config, cached briefly so the config endpoint stays fast.
+  let gitCache = null;
+  let gitSummaryCache = null;
+  const managedDev = createManagedDevController();
+  function gitWorkspace(force = false, { includeSiblingStates = true } = {}) {
+    if (!activeProject) return inspectGitWorkspace(null);
+    if (includeSiblingStates) {
+      if (!force && gitCache && Date.now() - gitCache.at < 5000 && gitCache.dir === activeProject) return gitCache.data;
+      const data = inspectGitWorkspace(activeProject, { includeSiblingStates: true });
+      gitCache = { at: Date.now(), dir: activeProject, data };
+      gitSummaryCache = gitCache;
+      return data;
+    }
+    if (!force && gitSummaryCache && Date.now() - gitSummaryCache.at < 5000 && gitSummaryCache.dir === activeProject) return gitSummaryCache.data;
+    const data = inspectGitWorkspace(activeProject, { includeSiblingStates: false });
+    gitSummaryCache = { at: Date.now(), dir: activeProject, data };
+    return data;
+  }
+  function gitSummary() {
+    const g = gitWorkspace(false, { includeSiblingStates: false });
+    const cur = g.current;
+    return {
+      isGitRepo: g.isGitRepo,
+      branch: cur?.branch || null,
+      shortHead: cur?.shortHead || null,
+      detached: Boolean(cur?.detached),
+      worktreeName: cur?.worktreeName || null,
+      worktreePath: cur?.worktreePath || null,
+      dirtyCount: cur?.dirtyCount ?? 0,
+      worktreeCount: g.worktrees.length,
+      branchCount: g.branches.length,
+      managedDev: managedDev.getStatus(),
+    };
+  }
+
+  // Points every per-project cache, the watcher and the proxy at a new working directory.
+  function setActiveProject(nextDir) {
+    if (nextDir === activeProject) return;
+    activeProject = nextDir;
+    watcher?.close();
+    watcher = makeWatcher();
+    mobileDetection = activeProject ? detectMobileProject(activeProject) : emptyMobileDetection();
+    if (mobileBridge) {
+      mobileBridge.close().catch(() => {});
+      mobileBridge = null;
+    }
+    lastGraph = null;
+    ++graphSeq;
+    scanPromise = null;
+    designCache = null;
+    designPromise = null;
+    ++designSeq;
+    remoteDbCache = null;
+    publicFilesCache = null;
+    gitCache = null;
+    gitSummaryCache = null;
+    traceHub.pageSnapshots?.clear?.();
+    proxyInstance?.setProjectRoot?.(activeProject);
+    proxyInstance?.clearReplayCache?.();
+  }
+
+  async function switchGitWorkspace(body, hostHeader) {
+    const mode = body?.mode;
+    if (mode !== 'worktree' && mode !== 'checkout') {
+      throw Object.assign(new Error('mode must be "worktree" or "checkout".'), { statusCode: 400, code: 'INVALID_MODE' });
+    }
+    const branch = body?.branch === undefined || body?.branch === null ? null : String(body.branch);
+    if (branch !== null && !validateBranchName(branch)) {
+      throw Object.assign(new Error('Invalid branch name.'), { statusCode: 400, code: 'INVALID_BRANCH' });
+    }
+    let switchedToWorktree = false;
+    let nextDir = activeProject;
+    if (mode === 'worktree') {
+      let wt = null;
+      if (typeof body?.worktreePath === 'string' && body.worktreePath.trim()) {
+        wt = resolveVerifiedWorktree(activeProject, body.worktreePath.trim());
+        if (!wt) throw Object.assign(new Error('Not a worktree of this repository.'), { statusCode: 403, code: 'UNVERIFIED_WORKTREE' });
+      } else if (branch) {
+        const info = inspectGitWorkspace(activeProject, { includeSiblingStates: false });
+        wt = info.worktrees.find((w) => w.branch === branch && !w.bare && !w.prunable) || null;
+        if (!wt) throw Object.assign(new Error('No worktree has this branch checked out.'), { statusCode: 400, code: 'NO_WORKTREE_FOR_BRANCH' });
+      } else {
+        throw Object.assign(new Error('worktreePath or branch is required.'), { statusCode: 400, code: 'INVALID_WORKTREE' });
+      }
+      nextDir = wt.realPath;
+      switchedToWorktree = true;
+    } else {
+      if (!branch) throw Object.assign(new Error('branch is required.'), { statusCode: 400, code: 'INVALID_BRANCH' });
+      const info = inspectGitWorkspace(activeProject, { includeSiblingStates: false });
+      const local = info.branches.find((b) => b.name === branch);
+      if (!local) throw Object.assign(new Error('Branch not found in local refs/heads.'), { statusCode: 400, code: 'UNKNOWN_BRANCH' });
+      const curKey = info.current?.worktreePath ? pathKey(info.current.worktreePath) : null;
+      if (local.worktreePath && pathKey(local.worktreePath) !== curKey) {
+        if (body?.preferWorktree === false) {
+          throw Object.assign(new Error('Branch is checked out in another worktree.'), { statusCode: 409, code: 'BRANCH_IN_OTHER_WORKTREE', worktreePath: local.worktreePath });
+        }
+        // Git refuses to check out one branch in two worktrees; moving to that worktree is the safe equivalent.
+        const wt = resolveVerifiedWorktree(activeProject, local.worktreePath);
+        if (!wt) throw Object.assign(new Error('Not a worktree of this repository.'), { statusCode: 403, code: 'UNVERIFIED_WORKTREE' });
+        nextDir = wt.realPath;
+        switchedToWorktree = true;
+      } else {
+        switchGitBranch(activeProject, branch);
+      }
+    }
+
+    // Keep a monorepo sub-folder (e.g. apps/web) when moving to another worktree.
+    if (switchedToWorktree) {
+      const curRoot = gitWorkspace().repoRoot;
+      const rel = curRoot ? path.relative(curRoot, activeProject) : '';
+      const sub = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? path.join(nextDir, rel) : null;
+      if (sub && fsSync.existsSync(sub)) nextDir = sub;
+    }
+    setActiveProject(nextDir);
+    gitCache = null;
+    gitSummaryCache = null;
+
+    let devNote = null;
+    const targetOverride = typeof body?.targetUrl === 'string' && body.targetUrl.trim() ? body.targetUrl.trim() : null;
+    if (targetOverride) {
+      if (!isLoopbackTarget(targetOverride)) {
+        throw Object.assign(new Error('Target URL must be a loopback HTTP/HTTPS origin.'), { statusCode: 400, code: 'INVALID_TARGET' });
+      }
+      await managedDev.stop();
+      await configureTarget(targetOverride, hostHeader);
+    } else if (body?.restartDev === true && switchedToWorktree) {
+      await managedDev.stop();
+      const wtInfo = inspectGitWorkspace(activeProject).worktrees.find((w) => w.isCurrent);
+      const sibling = wtInfo?.runningDev?.targetUrl;
+      if (sibling && body?.forceRestart !== true && (await loopbackAnswers(sibling))) {
+        await configureTarget(sibling, hostHeader);
+        devNote = 'attached';
+      } else {
+        try {
+          const started = await managedDev.start(activeProject, {
+            studioPort: currentPort(),
+            ingestToken,
+            preloadUrl: pathToFileURL(path.join(here, 'lib', 'preload.mjs')).href,
+          });
+          if (started) {
+            await configureTarget(started.targetUrl, hostHeader);
+            devNote = 'started';
+          } else {
+            await configureTarget(null);
+            devNote = 'no-dev-script';
+          }
+        } catch (err) {
+          await configureTarget(null);
+          devNote = `start-failed: ${String(err?.message || err).split('\n')[0].slice(0, 200)}`;
+        }
+      }
+    } else if (body?.restartDev === true && managedDev.getStatus().running) {
+      // Same worktree, new branch: restart the dev server Open View owns so it serves the new checkout.
+      const prevPort = managedDev.getStatus().port;
+      await managedDev.stop();
+      try {
+        const started = await managedDev.start(activeProject, {
+          port: prevPort,
+          studioPort: currentPort(),
+          ingestToken,
+          preloadUrl: pathToFileURL(path.join(here, 'lib', 'preload.mjs')).href,
+        });
+        if (started) await configureTarget(started.targetUrl, hostHeader);
+        devNote = started ? 'restarted' : 'no-dev-script';
+      } catch (err) {
+        devNote = `start-failed: ${String(err?.message || err).split('\n')[0].slice(0, 200)}`;
+      }
+    }
+
+    const git = gitWorkspace(true);
+    const config = await currentConfigPayload();
+    traceHub.broadcast({ kind: 'git-switched', git: config.git, config });
+    traceHub.broadcast({ kind: 'graph-updated', files: [], fullScan: true });
+    return { ok: true, switchedToWorktree, devNote, git: { ...git, managedDev: managedDev.getStatus() }, config, managedDev: managedDev.getStatus() };
+  }
 
   function currentPort() {
     const addr = server.address();
@@ -263,7 +567,7 @@ export function createServer({
       traceHub,
       getGraph: () => lastGraph,
       chaosEngine,
-      projectRoot: project,
+      projectRoot: activeProject,
     });
     try {
       activeProxyInfo = await proxyInstance.listen(desiredProxyPort);
@@ -279,11 +583,11 @@ export function createServer({
   async function currentConfigPayload() {
     const remoteDb = await getRemoteDbSummary();
     return {
-      project,
-      projectName: project ? path.basename(project) : 'unknown',
+      project: activeProject,
+      projectName: activeProject ? path.basename(activeProject) : 'unknown',
       mode: proxyInstance ? 'proxy' : 'static',
       targetUrl: activeTargetUrl,
-      projectDevUrl: project ? `http://127.0.0.1:${candidatePorts(project)[0]}` : null,
+      projectDevUrl: activeProject ? `http://127.0.0.1:${candidatePorts(activeProject)[0]}` : null,
       proxyUrl: activeProxyInfo?.proxyUrl || null,
       proxyPort: activeProxyInfo?.proxyPort || null,
       proxyRunning: Boolean(proxyInstance),
@@ -292,6 +596,19 @@ export function createServer({
       remoteDb,
       watchActive: Boolean(watcher?.active),
       chaosRules: chaosEngine.listRules(),
+      mobile: {
+        detected: Boolean(mobileDetection.detected),
+        primary: mobileDetection.primary || null,
+        stacks: (mobileDetection.stacks || []).map((s) => s.id),
+        webPreview: {
+          available: Boolean(mobileDetection.webPreview?.available),
+          kind: mobileDetection.webPreview?.kind || null,
+        },
+        selectedDevice: selectedDeviceId,
+        metroUrl,
+        flutterVmUri,
+      },
+      git: gitSummary(),
     };
   }
 
@@ -305,6 +622,10 @@ export function createServer({
         'X-Frame-Options': 'DENY',
         ...(extraHeaders || {}),
       });
+      if (Buffer.isBuffer(body)) {
+        res.end(body);
+        return;
+      }
       res.end(typeof body === 'string' ? body : JSON.stringify(body));
     };
 
@@ -335,7 +656,8 @@ export function createServer({
         const hasBearer = sameSecret(req.headers.authorization, `Bearer ${token}`);
 
         if (url.pathname === '/api/ingest' && req.method === 'POST') {
-          if (!hasSessionCookie && !hasBearer) {
+          const hasIngestBearer = sameSecret(req.headers.authorization, `Bearer ${ingestToken}`);
+          if (!hasSessionCookie && !hasBearer && !hasIngestBearer) {
             if (Date.now() - lastIngestRejectWarnAt > 10_000) {
               lastIngestRejectWarnAt = Date.now();
               traceHub.recordEvent({
@@ -377,13 +699,13 @@ export function createServer({
             return send(200, { rules: chaosEngine.listRules() });
           }
           if (url.pathname === '/api/sessions') {
-            return send(200, { sessions: await listTraceSessions(project) });
+            return send(200, { sessions: await listTraceSessions(activeProject) });
           }
           if (url.pathname === '/api/sessions/diff') {
             const baseId = url.searchParams.get('base') || '';
             const targetId = url.searchParams.get('target') || 'live';
             if (!baseId) return send(400, { error: 'base query parameter is required.' });
-            const diff = await diffTraceSessions(project, {
+            const diff = await diffTraceSessions(activeProject, {
               baseId,
               targetId,
               liveSnapshot: targetId === 'live' ? traceHub.getSnapshot() : null,
@@ -399,18 +721,65 @@ export function createServer({
             const refresh = url.searchParams.get('refresh') === '1';
             return send(200, await ensureDesignSources(refresh));
           }
+          if (url.pathname === '/api/flow') {
+            const refresh = url.searchParams.get('refresh') === '1';
+            const lens = url.searchParams.get('lens') || 'all';
+            const flow = await ensurePageFlow(refresh);
+            return send(200, {
+              ...flow,
+              lens,
+              lensStatus: evaluatePersonaLens(flow, lens),
+              flowLogs: traceHub.flowLogs.slice(-150),
+            });
+          }
+          if (url.pathname === '/api/flow/thumbnail') {
+            const pageId = url.searchParams.get('page') || '';
+            const flow = await ensurePageFlow(false);
+            const page = flow.pages.find((p) => p.id === pageId || p.pattern === pageId);
+            if (!page) return send(404, { error: 'Page not found.' });
+            let snap = traceHub.getPageSnapshot(page.pattern) || traceHub.getPageSnapshot(page.id);
+            if (!snap) {
+              for (const [routeKey, s] of traceHub.pageSnapshots.entries()) {
+                if (routeMatchesPattern(routeKey, page.pattern)) {
+                  snap = s;
+                  break;
+                }
+              }
+            }
+            if (!snap) return send(404, { error: 'No captured thumbnail for this page.' });
+            return send(200, {
+              pageId: page.id,
+              pattern: page.pattern,
+              route: snap.route,
+              html: snap.html,
+              viewport: snap.viewport,
+              capturedAt: snap.capturedAt,
+            });
+          }
+          if (url.pathname === '/api/flow/logs') {
+            const limitRaw = Number(url.searchParams.get('limit') || 150);
+            const limit = Number.isInteger(limitRaw) ? Math.max(1, Math.min(250, limitRaw)) : 150;
+            return send(200, { basis: 'OBSERVED', items: traceHub.flowLogs.slice(-limit) });
+          }
+          if (url.pathname === '/api/live') {
+            const secRaw = Number(url.searchParams.get('seconds') || 30);
+            return send(200, traceHub.getLiveSnapshot({ seconds: secRaw }));
+          }
           if (url.pathname === '/api/config') {
             return send(200, await currentConfigPayload());
           }
+          if (url.pathname === '/api/git') {
+            return send(200, { ...gitWorkspace(url.searchParams.get('refresh') === '1'), managedDev: managedDev.getStatus() });
+          }
           if (url.pathname === '/api/source') {
             const fileParam = url.searchParams.get('file') || '';
-            const sourceData = await readProjectSource(project, fileParam);
+            const sourceData = await readProjectSource(activeProject, fileParam);
             return send(200, sourceData);
           }
           if (url.pathname === '/api/env') {
             const g = await ensureGraph(false);
             const resources = (g.nodes || []).filter((n) => n.kind === 'resource');
-            const envMeta = await inspectEnvMetadata(project, {
+            const envMeta = await inspectEnvMetadata(activeProject, {
               envRefs: g.envRefs || [],
               resources,
             });
@@ -432,6 +801,92 @@ export function createServer({
             traceHub.subscribeSse(res);
             return;
           }
+          if (url.pathname === '/api/mobile/status') {
+            const mb = ensureMobileBridge();
+            const tools = mb.getTools();
+            const devices = await mb.listDevices();
+            if (!selectedDeviceId) {
+              const firstCtrl = devices.find((d) => d.controllable);
+              if (firstCtrl) selectedDeviceId = firstCtrl.id;
+            }
+            const activeDev = devices.find((d) => d.id === selectedDeviceId) || null;
+            let metroRunning = false;
+            if (metroUrl) {
+              try {
+                const mr = await fetch(`${metroUrl}/status`, { signal: AbortSignal.timeout(800) });
+                metroRunning = mr.ok;
+              } catch {}
+            }
+            const reason = !tools.adb.found && !tools.xcrun.found
+              ? 'ADB_NOT_FOUND'
+              : !devices.length
+                ? 'NO_DEVICE'
+                : null;
+            return send(200, {
+              available: Boolean(devices.length),
+              reason,
+              detection: mobileDetection,
+              tools,
+              devices,
+              selected: selectedDeviceId,
+              metro: { url: metroUrl, running: metroRunning },
+              flutterVmUri,
+              logs: mb.getLogStatus(),
+              capabilities: activeDev?.capabilities || { screen: false, input: false, uiTree: false, logs: false },
+            });
+          }
+          if (url.pathname === '/api/mobile/devices') {
+            const mb = ensureMobileBridge();
+            const tools = mb.getTools();
+            const refresh = url.searchParams.get('refresh') === '1';
+            const devices = await mb.listDevices({ refresh });
+            const reason = !tools.adb.found && !tools.xcrun.found
+              ? 'ADB_NOT_FOUND'
+              : !devices.length
+                ? 'NO_DEVICE'
+                : null;
+            return send(200, { available: Boolean(devices.length), reason, devices });
+          }
+          if (url.pathname === '/api/mobile/screen') {
+            // Security boundary: device pixels require session cookie (never exposed to Bearer MCP/CLI).
+            if (!hasSessionCookie) {
+              return send(401, { error: 'Device screen requires an authenticated Studio session cookie.' });
+            }
+            const mb = ensureMobileBridge();
+            const devId = url.searchParams.get('device') || selectedDeviceId || '';
+            const screen = await mb.getScreen(devId);
+            if (req.headers['if-none-match'] && req.headers['if-none-match'] === screen.etag) {
+              res.writeHead(304, {
+                ETag: screen.etag,
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+              });
+              res.end();
+              return;
+            }
+            return send(200, screen.png, 'image/png', {
+              ETag: screen.etag,
+              'X-Open-View-Width': String(screen.width),
+              'X-Open-View-Height': String(screen.height),
+            });
+          }
+          if (url.pathname === '/api/mobile/ui-tree') {
+            const mb = ensureMobileBridge();
+            const devId = url.searchParams.get('device') || selectedDeviceId || '';
+            const g = await ensureGraph(false);
+            const tree = await mb.getUiTree(devId, { graph: g });
+            return send(200, tree);
+          }
+          if (url.pathname === '/api/mobile/logs') {
+            const mb = ensureMobileBridge();
+            const limitRaw = Number(url.searchParams.get('limit') || 200);
+            const limit = Number.isInteger(limitRaw) ? Math.max(1, Math.min(500, limitRaw)) : 200;
+            return send(200, {
+              basis: 'OBSERVED',
+              items: traceHub.mobileLogs.slice(-limit),
+              dropped: mb.getLogStatus().dropped,
+            });
+          }
           return send(404, { error: 'Not found' });
         }
 
@@ -447,8 +902,8 @@ export function createServer({
           if (url.pathname === '/api/sessions') {
             const id = url.searchParams.get('id') || '';
             if (!id) return send(400, { error: 'id query parameter is required.' });
-            const deleted = await deleteTraceSession(project, id);
-            return send(200, { ok: deleted, sessions: await listTraceSessions(project) });
+            const deleted = await deleteTraceSession(activeProject, id);
+            return send(200, { ok: deleted, sessions: await listTraceSessions(activeProject) });
           }
           return send(404, { error: 'Not found' });
         }
@@ -463,8 +918,8 @@ export function createServer({
           }
           if (url.pathname === '/api/sessions') {
             const body = await readJsonBody(req);
-            const saved = await saveTraceSession(project, traceHub.getSnapshot(), { label: body?.label || '' });
-            return send(200, { ok: true, session: saved, sessions: await listTraceSessions(project) });
+            const saved = await saveTraceSession(activeProject, traceHub.getSnapshot(), { label: body?.label || '' });
+            return send(200, { ok: true, session: saved, sessions: await listTraceSessions(activeProject) });
           }
           if (url.pathname === '/api/focus') {
             const body = await readJsonBody(req);
@@ -473,7 +928,7 @@ export function createServer({
           }
           if (url.pathname === '/api/ide-open') {
             const body = await readJsonBody(req);
-            const result = await buildVerifiedIdeUri(project, {
+            const result = await buildVerifiedIdeUri(activeProject, {
               file: body?.file,
               line: body?.line,
               column: body?.column,
@@ -494,11 +949,52 @@ export function createServer({
             ++designSeq;
             return send(200, { ok: true, snapshot: resSnap });
           }
+          if (url.pathname === '/api/page-snapshots') {
+            const body = await readJsonBody(req, 768 * 1024);
+            const resSnap = traceHub.recordPageSnapshot(body);
+            return send(200, { ok: true, snapshot: resSnap });
+          }
+          if (url.pathname === '/api/flow/persona') {
+            const body = await readJsonBody(req);
+            const resPersona = traceHub.setFlowPersona(body?.label);
+            return send(200, { ok: true, ...resPersona });
+          }
+          if (url.pathname === '/api/live/ingest') {
+            const body = await readJsonBody(req, 64 * 1024);
+            const digest = traceHub.recordLiveDigest(body);
+            return send(200, { ok: true, seq: digest.seq, level: digest.level });
+          }
+          if (url.pathname === '/api/live/resolve') {
+            const body = await readJsonBody(req);
+            const rawFrames = Array.isArray(body?.frames) ? body.frames.slice(0, 64) : [];
+            const fakeStack = rawFrames
+              .filter((f) => f && typeof f.url === 'string' && Number.isInteger(f.line))
+              .map((f) => `    at ${f.fn || 'fn'} (${f.url}:${f.line}:${Number.isInteger(f.column) ? f.column : 1})`)
+              .join('\n');
+            const allowedOrigins = [activeProxyInfo?.proxyUrl, activeTargetUrl].filter(Boolean);
+            const resolved = fakeStack
+              ? await resolveStackFrames(fakeStack, {
+                  proxyOrigin: activeProxyInfo?.proxyUrl || null,
+                  allowedOrigins,
+                  projectRoot: activeProject || '',
+                })
+              : [];
+            return send(200, { frames: resolved });
+          }
           if (url.pathname === '/api/target') {
             const body = await readJsonBody(req);
             const nextTarget = body?.targetUrl ? String(body.targetUrl).trim() : null;
             await configureTarget(nextTarget, req.headers.host);
             return send(200, { ok: true, config: await currentConfigPayload() });
+          }
+          if (url.pathname === '/api/git/switch') {
+            const body = await readJsonBody(req);
+            try {
+              return send(200, await switchGitWorkspace(body, req.headers.host));
+            } catch (err) {
+              if (!Number.isInteger(err?.statusCode)) throw err;
+              return send(err.statusCode, { error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.worktreePath ? { worktreePath: err.worktreePath } : {}) });
+            }
           }
           if (url.pathname === '/api/traces/reset') {
             traceHub.clear();
@@ -514,7 +1010,7 @@ export function createServer({
             const frames = await resolveStackFrames(body?.stack || '', {
               proxyOrigin: activeProxyInfo?.proxyUrl || null,
               allowedOrigins,
-              projectRoot: project || '',
+              projectRoot: activeProject || '',
             });
             return send(200, { frames });
           }
@@ -522,7 +1018,7 @@ export function createServer({
             const body = await readJsonBody(req);
             const targetFile = typeof body?.file === 'string' ? body.file : '';
             const seq = ++graphSeq;
-            const updated = await scanSingleFileUpdate(lastGraph, project, targetFile);
+            const updated = await scanSingleFileUpdate(lastGraph, activeProject, targetFile);
             if (seq === graphSeq) lastGraph = updated;
             designCache = null;
             designPromise = null;
@@ -598,6 +1094,59 @@ export function createServer({
               results,
             });
           }
+          if (url.pathname === '/api/mobile/select') {
+            const body = await readJsonBody(req);
+            const mb = ensureMobileBridge();
+            const nextId = body?.deviceId ? String(body.deviceId).trim() : null;
+            if (!nextId) {
+              selectedDeviceId = null;
+              return send(200, { ok: true, selected: null });
+            }
+            if (!ANDROID_SERIAL_RE.test(nextId) && !IOS_UDID_RE.test(nextId)) {
+              return send(400, { error: 'Invalid mobile device identifier.', code: 'INVALID_DEVICE' });
+            }
+            const devices = await mb.listDevices();
+            const found = devices.find((d) => d.id === nextId);
+            if (!found) {
+              return send(409, { error: 'Device not found.', code: 'NO_DEVICE' });
+            }
+            selectedDeviceId = found.id;
+            return send(200, { ok: true, selected: selectedDeviceId, device: found });
+          }
+          if (url.pathname === '/api/mobile/input') {
+            const body = await readJsonBody(req);
+            const mb = ensureMobileBridge();
+            const devId = body?.deviceId || selectedDeviceId || '';
+            const result = await mb.sendInput(devId, body);
+            return send(200, result);
+          }
+          if (url.pathname === '/api/mobile/logs') {
+            const body = await readJsonBody(req);
+            const mb = ensureMobileBridge();
+            const devId = body?.deviceId || selectedDeviceId || '';
+            const action = String(body?.action || 'start');
+            if (action === 'stop') {
+              const resStop = mb.stopLogStream(devId || null);
+              return send(200, { ok: true, ...resStop });
+            }
+            const resStart = await mb.startLogStream(devId, { scope: body?.scope === 'all' ? 'all' : 'app' });
+            return send(200, { ok: true, ...resStart });
+          }
+          if (url.pathname === '/api/mobile/reverse') {
+            const body = await readJsonBody(req);
+            const mb = ensureMobileBridge();
+            const devId = body?.deviceId || selectedDeviceId || '';
+            const targets = Array.isArray(body?.targets) ? body.targets : ['studio'];
+            const ports = [];
+            if (targets.includes('studio')) ports.push(currentPort());
+            if (targets.includes('proxy') && activeProxyInfo?.proxyPort) ports.push(activeProxyInfo.proxyPort);
+            if (targets.includes('metro')) {
+              const mp = metroUrl ? Number(new URL(metroUrl).port) : (mobileDetection.metro?.port || 8081);
+              if (Number.isInteger(mp)) ports.push(mp);
+            }
+            const rev = await mb.reversePorts(devId, ports);
+            return send(200, rev);
+          }
           return send(404, { error: 'Not found' });
         }
 
@@ -626,7 +1175,10 @@ export function createServer({
       const code = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
       if (code === 500) console.error(error?.message || error);
       if (!res.headersSent) {
-        send(code, { error: code < 500 ? error.message : 'Analysis failed; consult the local terminal.' });
+        send(code, {
+          error: code < 500 || error?.code ? error.message : 'Analysis failed; consult the local terminal.',
+          ...(error?.code ? { code: error.code } : {}),
+        });
       }
     }
   });
@@ -636,8 +1188,17 @@ export function createServer({
       clearTimeout(idleUnusedTimer);
       idleUnusedTimer = null;
     }
+    if (devLogTailTimer) {
+      clearInterval(devLogTailTimer);
+      devLogTailTimer = null;
+    }
     if (watcher) {
       watcher.close();
+    }
+    await managedDev.stop();
+    if (mobileBridge) {
+      await mobileBridge.close();
+      mobileBridge = null;
     }
     traceHub.close();
     if (proxyInstance) {
@@ -648,14 +1209,20 @@ export function createServer({
     await new Promise((resolve) => server.close(() => resolve()));
   }
 
+  // A bare server.close() must not leak the dev server Open View started either.
+  server.on('close', () => { managedDev.stop().catch(() => {}); });
+
   return {
     server,
     token,
+    ingestToken,
     bridgeNonce,
     traceHub,
     chaosEngine,
     configureTarget,
     getProxyInfo: () => activeProxyInfo,
+    getActiveProject: () => activeProject,
+    managedDev,
     close,
   };
 }
@@ -686,11 +1253,26 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (targetArg && !isLoopbackTarget(targetArg)) {
     throw new Error('Target URL must be loopback (127.0.0.1, localhost, ::1)');
   }
+  const metroArg = value('--metro', null);
+  if (metroArg && !isLoopbackTarget(metroArg)) {
+    throw new Error('Metro URL must be loopback (127.0.0.1, localhost, ::1)');
+  }
+  const deviceArg = value('--device', null);
+  const devLogArg = value('--dev-log', null);
 
   const project = await fs.realpath(path.resolve(value('--project', path.join(here, 'examples/demo-project'))));
   const envToken = process.env.OPEN_VIEW_STUDIO_TOKEN;
   const token = /^[0-9a-f]{64}$/.test(envToken || '') ? envToken : undefined;
-  const inst = createServer({ project, port, proxyPort, targetUrl: targetArg, token });
+  const envIngestToken = process.env.OPEN_VIEW_INGEST_TOKEN;
+  const ingestToken = /^[0-9a-f]{64}$/.test(envIngestToken || '') ? envIngestToken : undefined;
+  const inst = createServer({
+    project,
+    port,
+    proxyPort,
+    targetUrl: targetArg,
+    token,
+    mobile: { deviceId: deviceArg, metroUrl: metroArg, devLogPath: devLogArg, ingestToken },
+  });
   inst.server.on('error', (e) => {
     console.error(e.message);
     process.exitCode = 1;

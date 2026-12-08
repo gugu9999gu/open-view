@@ -1,0 +1,12 @@
+name: ov_flutter_demo
+description: Synthetic Flutter demo project for Open View tests.
+version: 1.0.0+1
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  go_router: ^14.0.0
+  http: ^1.2.0
+flutter:
+  uses-material-design: true

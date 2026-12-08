@@ -5,11 +5,11 @@ import {
 import {
   openSourceFile, renderSourceFileTabs, renderSourceAccessBanner, renderSourceCodeViewer,
   updatePipeline, clearResultPin, updateToastSettingsButtons, showHoverToast, unpinHoverToast,
-  setExecPath, renderMiniChipStrip, stepRuntime,
+  setExecPath, renderMiniChipStrip, stepRuntime, applySourceLiveHeat,
 } from './panel-source.mjs';
 import {
   renderBlueprintBoard, clearBpForcedTimer, setBpHoveredDom, updateBpDomHover,
-  syncPageHighlight, initBlueprintControls, stopBpReplay, syncBlueprintToggleLabels,
+  syncPageHighlight, initBlueprintControls, stopBpReplay, syncBlueprintToggleLabels, applyBlueprintLiveHeat,
 } from './panel-blueprint.mjs';
 import { renderRuntimeIssueBanner, renderLogsTab } from './panel-logs.mjs';
 import { renderEnvTab, renderDbTab } from './panel-db-env.mjs';
@@ -20,8 +20,18 @@ import {
   resetBridgeReadyTimer, initViewportControls, initBridgeMessageListener,
 } from './preview-bridge.mjs';
 import { connectTargetProxy, loadLiveData, subscribeStream } from './api.mjs';
+import { refreshGitWorkspace, renderGitHeaderBadge, renderGitPopover, initGitControls, onGitSwitched } from './panel-git.mjs';
 import { copyAiContextToClipboard, openSourceInIde } from './ai-context.mjs';
 import { renderChaosBannerAndList, refreshSessionsList, renderSessionsList, initChaosAndSessionControls } from './panel-sessions.mjs';
+import {
+  refreshMobileStatus, renderMobileViewer, initMobileControls, onMobileStreamMessage, syncMobilePolling,
+} from './panel-mobile.mjs';
+import {
+  refreshPageFlow, renderPageFlowTab, initPageFlowControls, onFlowStreamMessage,
+} from './panel-pageflow.mjs';
+import {
+  renderLiveDock, initLiveControls, onLiveBatch,
+} from './panel-live.mjs';
 import { t, normalizeLocale, setActiveLocaleValue, applyDomTranslations } from './i18n.mjs';
 
 const studioDesktopMq = window.matchMedia("(min-width: 960px) and (min-height: 521px)");
@@ -92,6 +102,8 @@ function applyUiLocale(nextLocale = state.locale, { rerender = true } = {}) {
   renderChaosBannerAndList();
   renderSessionsList();
   renderRuntimeIssueBanner();
+  renderGitHeaderBadge();
+  renderGitPopover();
   renderSourceFileTabs();
   renderSourceAccessBanner();
   if (state.activeSourceFile) renderSourceCodeViewer();
@@ -109,6 +121,9 @@ function applyUiLocale(nextLocale = state.locale, { rerender = true } = {}) {
   renderUnusedTab();
   renderDesignTab();
   renderProjectTab();
+  renderMobileViewer();
+  renderPageFlowTab();
+  renderLiveDock();
 }
 
 function dismissOnboarding() {
@@ -126,6 +141,7 @@ function setTab(tab) {
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("ov-hidden", p.id !== `panel-${tab}`));
   if (tab !== "flowmap") clearBpForcedTimer();
   if (tab === "flowmap") renderBlueprintBoard();
+  else if (tab === "pages") renderPageFlowTab();
   else if (tab === "logs") renderLogsTab();
   else if (tab === "env") renderEnvTab();
   else if (tab === "db") renderDbTab();
@@ -136,13 +152,28 @@ function setTab(tab) {
 
 function updateModeChrome() {
   const hasProxy = Boolean(state.config.proxyRunning);
-  $("live-proxy-wrap").classList.toggle("ov-hidden", !hasProxy);
-  $("live-static-launcher").classList.toggle("ov-hidden", hasProxy);
-  $("open-auth-tab-btn")?.classList.toggle("ov-hidden", !hasProxy);
+  const mobileCfg = state.config?.mobile || {};
+  const hasMobile = Boolean(mobileCfg.detected || (state.mobileStatus?.devices || []).length > 0);
+  const showDevice = hasMobile && state.viewerMode === "device";
+
+  $("mobile-view-switch")?.classList.toggle("ov-hidden", !hasMobile);
+  $("viewer-mode-web")?.classList.toggle("is-on", !showDevice);
+  $("viewer-mode-device")?.classList.toggle("is-on", showDevice);
+
+  $("live-mobile-wrap")?.classList.toggle("ov-hidden", !showDevice);
+  $("live-proxy-wrap").classList.toggle("ov-hidden", showDevice || !hasProxy);
+  $("live-static-launcher").classList.toggle("ov-hidden", showDevice || hasProxy);
+  $("open-auth-tab-btn")?.classList.toggle("ov-hidden", showDevice || !hasProxy);
 
   const dot = $("ov-mode-dot");
   const modeText = $("ov-mode-text");
-  if (hasProxy) {
+  if (showDevice) {
+    const hasCtrlDev = (state.mobileStatus?.devices || []).some((d) => d.controllable);
+    dot.className = hasCtrlDev ? "ov-dot is-ok" : "ov-dot is-accent";
+    modeText.textContent = "MOBILE LIVE";
+    $("proxy-tag").textContent = "MOBILE";
+    $("proxy-url").textContent = mobileCfg.primary ? `${mobileCfg.primary} · ${state.config.project || t("static.localProject")}` : (state.config.project || t("static.localProject"));
+  } else if (hasProxy) {
     dot.className = "ov-dot is-ok";
     modeText.textContent = "LIVE PROXY";
     $("proxy-tag").textContent = "PROXY";
@@ -153,6 +184,7 @@ function updateModeChrome() {
     $("proxy-tag").textContent = "STATIC";
     $("proxy-url").textContent = state.config.project || t("static.localProject");
   }
+  syncMobilePolling();
   $("ov-project-name").textContent = state.config.projectName || "project";
   $("ov-target-status").textContent = hasProxy
     ? `${t("target.connected", { proxy: state.proxyOrigin, target: state.config.targetUrl })}${state.proxyOriginWarn ? t("target.oauthWarn") : ""}`
@@ -177,9 +209,14 @@ function renderStaticLauncher() {
   const g = state.graph;
   if (!g) return;
   const nodes = g.nodes || [], sortedRoutes = getSortedRoutes();
+  const screens = nodes.filter((n) => n.kind === "screen");
+  const routeAndScreens = [
+    ...sortedRoutes.map((r) => ({ path: r.path, label: r.label, badge: r.kind.toUpperCase() })),
+    ...screens.map((s) => ({ path: s.path, label: s.label, badge: s.platform ? `${t("static.screenBadge")} · ${s.platform}` : t("static.screenBadge") })),
+  ];
   const resources = nodes.filter((n) => n.kind === "resource" || n.kind === "db-op");
 
-  $("static-routes-count").textContent = t("static.countItems", { count: sortedRoutes.length });
+  $("static-routes-count").textContent = t("static.countItems", { count: routeAndScreens.length });
   $("static-files-count").textContent = t("static.filesDb", { files: g.coverage?.files || 0, db: resources.length });
   $("static-coverage-note").textContent = t("static.coverageNote", {
     files: g.coverage?.files || 0,
@@ -196,10 +233,10 @@ function renderStaticLauncher() {
     }
   }
 
-  $("static-routes-list").innerHTML = sortedRoutes.slice(0, 24).map((r) => `
+  $("static-routes-list").innerHTML = routeAndScreens.slice(0, 24).map((r) => `
     <button data-launch-file="${escapeHtml(r.path)}" class="w-full text-left p-2 rounded-lg border bg-sidebar flex items-center justify-between gap-2">
       <span class="font-mono font-semibold truncate">${escapeHtml(r.label)}</span>
-      <span class="ov-pill text-10 shrink-0">${escapeHtml(r.kind.toUpperCase())}</span>
+      <span class="ov-pill text-10 shrink-0">${escapeHtml(r.badge)}</span>
     </button>
   `).join("") || `<div class="text-muted">${escapeHtml(t("static.noRoutes"))}</div>`;
 
@@ -285,8 +322,8 @@ function restoreSnapshotFromHash() {
   try {
     const snap = JSON.parse(decodeURIComponent(escape(atob(m[1]))));
     if (!snap || typeof snap !== "object") return;
-    const allowedTabs = new Set(["source", "flowmap", "logs", "env", "db", "unused", "design", "project"]);
-    const allowedFilters = new Set(["all", "state", "click", "issue", "provenance", "streams", "hover"]);
+    const allowedTabs = new Set(["source", "flowmap", "pages", "logs", "env", "db", "unused", "design", "project"]);
+    const allowedFilters = new Set(["all", "state", "click", "issue", "provenance", "streams", "mobile", "hover"]);
     const allowedPresets = new Set(["fill", "mobile", "tablet", "laptop", "desktop", "dual", "custom"]);
     if (typeof snap.route === "string" && /^\/(?!\/)/.test(snap.route)) {
       state.currentRoute = normalizePathPattern(snap.route);
@@ -335,6 +372,19 @@ function bindChromeAndShortcuts() {
   document.querySelectorAll(".ui-theme-btn").forEach((b) => b.addEventListener("click", () => { state.uiTheme = b.dataset.uiTheme; applyUiTheme(); }));
   $("ov-locale-select")?.addEventListener("change", (e) => { applyUiLocale(e.target.value); });
   document.querySelectorAll(".ui-locale-btn").forEach((b) => b.addEventListener("click", () => { applyUiLocale(b.dataset.uiLocale); }));
+  $("viewer-mode-web")?.addEventListener("click", () => {
+    state.viewerMode = "web";
+    state.viewerModeUserSet = true;
+    savePref("ov_viewer_mode_v1", "web");
+    updateModeChrome();
+  });
+  $("viewer-mode-device")?.addEventListener("click", () => {
+    state.viewerMode = "device";
+    state.viewerModeUserSet = true;
+    savePref("ov_viewer_mode_v1", "device");
+    updateModeChrome();
+    refreshMobileStatus({ refreshDevices: false });
+  });
 
   $("ov-snapshot-btn").addEventListener("click", (e) => { e.stopPropagation(); $("ov-snapshot-popover").classList.toggle("ov-hidden"); });
   $("ov-snapshot-close").addEventListener("click", () => $("ov-snapshot-popover").classList.add("ov-hidden"));
@@ -524,7 +574,7 @@ function bindChromeAndShortcuts() {
     state.replayOpenId = null;
     state.replayStatusMap.clear();
     state.resolvedStacks.clear();
-    state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], provenanceAlerts: [], queryDiagnostics: [], streamFrames: [], observedEnvKeys: [] };
+    state.traces = { events: [], requests: [], transactions: [], raceAlerts: [], remoteDbOps: [], runtimeIssues: [], provenanceAlerts: [], queryDiagnostics: [], streamFrames: [], mobileLogs: [], observedEnvKeys: [] };
     updatePipeline("ui", t("pipeline.resetOk"));
     renderSourceAccessBanner();
     renderLogsTab();
@@ -553,6 +603,10 @@ async function boot() {
   initBlueprintControls();
   bindChromeAndShortcuts();
   initChaosAndSessionControls();
+  initMobileControls();
+  initPageFlowControls();
+  initLiveControls();
+  initGitControls();
   updateToastSettingsButtons();
   applyViewportLayout();
   setTab(state.activeTab);
@@ -615,7 +669,23 @@ Object.assign(hooks, {
   renderStaticLauncher,
   renderChaosBannerAndList,
   refreshSessionsList,
+  refreshMobileStatus,
+  renderMobileViewer,
+  onMobileStreamMessage,
+  refreshPageFlow,
+  renderPageFlowTab,
+  onFlowStreamMessage,
+  renderLiveDock,
+  onLiveBatch,
+  applyBlueprintLiveHeat,
+  applySourceLiveHeat,
+  syncRoute,
   applyUiLocale,
+  loadLiveData,
+  refreshGitWorkspace,
+  renderGitHeaderBadge,
+  renderGitPopover,
+  onGitSwitched,
 });
 
 initBridgeMessageListener();

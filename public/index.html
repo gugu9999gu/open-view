@@ -95,6 +95,38 @@
           </div>
         </div>
 
+        <!-- Git Branch / Worktree Popover -->
+        <div class="relative">
+          <button id="ov-git-btn" type="button" class="ov-hidden ov-ctrl ov-git-btn" data-i18n-title="git.btnTitle" title="브랜치·워크트리 전환">
+            <svg class="ov-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 7v10M18 10c0 4-6 3-11 7" /></svg>
+            <span id="ov-git-branch-label" class="font-mono">-</span>
+            <span id="ov-git-wt-badge" class="ov-hidden ov-git-wt-pill font-mono"></span>
+            <span id="ov-git-dirty-dot" class="ov-hidden ov-git-dirty-dot" aria-hidden="true"></span>
+          </button>
+          <div id="ov-git-popover" class="ov-hidden absolute right-0 top-9 z-40 rounded-xl border bg-card shadow-xl p-3 ov-stack-2 text-xs" style="width:340px;">
+            <div class="flex items-center justify-between border-b pb-1-5">
+              <span class="font-semibold" data-i18n="git.title">브랜치 · 워크트리</span>
+              <button id="ov-git-close" class="ov-ctrl ov-ctrl-sm">×</button>
+            </div>
+            <div id="ov-git-current" class="ov-stack-1 text-11"></div>
+            <label class="text-11 text-sub flex items-center gap-1"><input id="ov-git-restart-dev" type="checkbox" checked /> <span data-i18n="git.restartDev">전환 시 해당 워크트리 개발서버 자동 시작/전환</span></label>
+            <div class="ov-stack-1">
+              <label for="ov-git-target-input" class="text-11 text-sub" data-i18n="git.targetLabel">개발서버 URL 직접 지정 (선택)</label>
+              <input id="ov-git-target-input" class="ov-input font-mono" style="padding:3px 6px;font-size:11px;" data-i18n-placeholder="git.targetPlaceholder" placeholder="http://127.0.0.1:<포트>" />
+            </div>
+            <div id="ov-git-status" class="text-11 font-mono text-sub" role="status"></div>
+            <div class="ov-stack-1">
+              <div id="ov-git-worktrees-title" class="font-semibold"></div>
+              <div id="ov-git-worktrees-list" class="ov-stack-1" style="max-height:160px;overflow-y:auto;"></div>
+            </div>
+            <div class="ov-stack-1 border-t pt-2">
+              <div id="ov-git-branches-title" class="font-semibold"></div>
+              <input id="ov-git-branch-search" class="ov-input" style="padding:3px 6px;font-size:11px;" data-i18n-placeholder="git.searchPlaceholder" data-i18n-aria="git.searchPlaceholder" placeholder="브랜치 검색" aria-label="브랜치 검색" />
+              <div id="ov-git-branches-list" class="ov-stack-1" style="max-height:180px;overflow-y:auto;"></div>
+            </div>
+          </div>
+        </div>
+
         <!-- Connect Dev Server Popover -->
         <div class="relative">
           <button id="ov-target-btn" class="ov-ctrl ov-ctrl-primary" data-i18n="btn.connectDev">개발서버 연결</button>
@@ -138,6 +170,10 @@
           </div>
 
           <div class="flex items-center gap-1-5 shrink-0 relative">
+            <div id="mobile-view-switch" class="ov-hidden flex items-center gap-1">
+              <button id="viewer-mode-web" class="ov-ctrl ov-ctrl-sm is-on" data-i18n="mobile.viewWeb">웹 프리뷰</button>
+              <button id="viewer-mode-device" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.viewDevice">기기 화면</button>
+            </div>
             <button id="open-auth-tab-btn" class="ov-ctrl ov-hidden" data-i18n="btn.openAuthTab" data-i18n-title="btn.openAuthTabTitle" title="OAuth(Google 등)는 iframe에서 차단됩니다. 새 탭에서 로그인하면 복귀 시 자동 반영됩니다.">새 탭에서 로그인 ↗</button>
             <button id="toggle-hover-btn" class="ov-ctrl is-on">
               <span id="hover-dot" class="ov-dot is-ok"></span>
@@ -297,6 +333,50 @@
 
           <div id="static-limitations-box" class="p-3 rounded-xl border bg-sidebar text-xs text-sub ov-stack-1"></div>
         </div>
+
+        <!-- LIVE VIEW C: Mobile Device Live Bridge (Android adb / iOS Simulator) -->
+        <div id="live-mobile-wrap" class="ov-hidden flex-1 flex flex-col min-h-0">
+          <div class="px-3 py-1-5 bg-sidebar border-b flex items-center justify-between gap-1-5 flex-wrap text-11">
+            <div class="flex items-center gap-1 flex-wrap">
+              <select id="mobile-device-select" class="ov-input font-mono" style="width:auto;max-width:190px;padding:3px 6px;font-size:11px;" data-i18n-aria="mobile.deviceSelect" aria-label="기기 선택"></select>
+              <button id="mobile-device-refresh" class="ov-ctrl ov-ctrl-sm" data-i18n-title="mobile.deviceRefresh" title="기기 새로고침">↻</button>
+              <button id="mobile-mode-operate" class="ov-ctrl ov-ctrl-sm is-on" data-i18n="mobile.modeOperate">조작</button>
+              <button id="mobile-mode-inspect" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.modeInspect">검사</button>
+              <button id="mobile-key-back" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.key.back">뒤로</button>
+              <button id="mobile-key-home" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.key.home">홈</button>
+              <button id="mobile-key-recents" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.key.recents">최근 앱</button>
+            </div>
+            <div class="flex items-center gap-1 flex-wrap">
+              <button id="mobile-screen-refresh" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.screenRefresh">화면 갱신</button>
+              <button id="mobile-screenshot-save" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.screenshotSave">스크린샷 저장</button>
+              <button id="mobile-reverse-btn" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.reverseBtn">포트 역방향 연결</button>
+              <select id="mobile-logs-scope" class="ov-input font-mono" style="width:auto;padding:2px 6px;font-size:11px;">
+                <option value="app" data-i18n="mobile.logsScopeApp">앱 PID</option>
+                <option value="all" data-i18n="mobile.logsScopeAll">전체 기기</option>
+              </select>
+              <button id="mobile-logs-toggle" class="ov-ctrl ov-ctrl-sm" data-i18n="mobile.logsStart">로그 시작</button>
+            </div>
+          </div>
+
+          <div class="px-3 py-1 bg-card border-b flex items-center justify-between gap-2 flex-wrap text-11">
+            <div class="flex items-center gap-1-5 flex-1 min-w-0">
+              <input id="mobile-text-input" class="ov-input font-mono" style="max-width:210px;padding:3px 7px;font-size:11px;" data-i18n-placeholder="mobile.textPlaceholder" data-i18n-title="mobile.textAsciiOnly" placeholder="ASCII 텍스트 전송" title="adb input text는 영문·숫자·기본 기호(ASCII)만 전송할 수 있습니다." />
+              <button id="mobile-text-send" class="ov-ctrl ov-ctrl-sm shrink-0" data-i18n="mobile.textSend">전송</button>
+              <span id="mobile-status-msg" class="text-11 text-sub truncate"></span>
+            </div>
+            <span id="mobile-device-hint" class="ov-hidden text-10 text-muted"></span>
+          </div>
+
+          <div id="mobile-empty-state" class="ov-hidden ov-mobile-stage"></div>
+
+          <div id="mobile-device-stage" class="ov-mobile-stage">
+            <div id="mobile-screen-frame" class="ov-mobile-frame" data-i18n-title="mobile.frameTitle" title="연결된 모바일 기기 실시간 화면">
+              <img id="mobile-screen-img" class="ov-mobile-screen-img ov-hidden" alt="Mobile device screen" />
+              <div id="mobile-overlay" class="ov-mobile-overlay"></div>
+            </div>
+            <div id="mobile-inspect-readout" class="ov-hidden p-2 rounded-lg border bg-card text-xs" style="max-width:460px;width:100%;"></div>
+          </div>
+        </div>
       </section>
 
       <!-- Left/Right Split Resizer -->
@@ -315,8 +395,13 @@
         <div class="px-3 py-2 bg-sidebar border-b ov-stack-1-5">
           <div class="flex items-center justify-between gap-2 flex-wrap text-xs">
             <span class="font-medium text-sub" data-i18n="pipeline.title">실행 경로 요약</span>
-            <div class="flex items-center gap-1-5 min-w-0">
+            <div class="flex items-center gap-1-5 min-w-0 flex-wrap">
               <span id="pipeline-status-text" class="font-mono text-muted truncate" data-i18n="pipeline.waiting">대기 중</span>
+              <span id="ov-live-stats" class="ov-pill text-10 font-mono tnum text-muted"></span>
+              <button id="ov-live-toggle-btn" class="ov-ctrl ov-ctrl-sm shrink-0" type="button">
+                <span id="ov-live-dot" class="ov-dot"></span>
+                <span id="ov-live-btn-label" data-i18n="live.startBtn">실시간 실행</span>
+              </button>
               <button id="copy-ai-context-btn" class="ov-ctrl ov-ctrl-sm shrink-0" data-i18n="pipeline.copyAi" data-i18n-title="pipeline.copyAiTitle" title="현재 요소·실행 경로·런타임 오류·DB 트랜잭션을 마스킹된 마크다운으로 복사">AI 컨텍스트 복사</button>
             </div>
           </div>
@@ -332,6 +417,10 @@
           <button data-tab="flowmap" class="tab-btn py-2 text-xs font-medium border-b-2 flex items-center gap-1-5">
             <span data-i18n="tab.flowmap">블루프린트</span>
             <span id="badge-nodes" class="ov-pill tnum">0</span>
+          </button>
+          <button data-tab="pages" class="tab-btn py-2 text-xs font-medium border-b-2 flex items-center gap-1-5">
+            <span data-i18n="tab.pages">페이지 플로우</span>
+            <span id="badge-pages" class="ov-pill tnum">0</span>
           </button>
           <button data-tab="logs" class="tab-btn py-2 text-xs font-medium border-b-2 flex items-center gap-1-5">
             <span data-i18n="tab.logs">실행 로그</span>
@@ -470,6 +559,70 @@
             <div id="bp-height-resizer" class="ov-h-resizer" data-i18n-title="resizer.bpHeight" title="드래그하여 블루프린트 화이트보드 높이 조절"></div>
           </div>
 
+          <!-- TAB 2B: Page Flow Node Map + Flow Log Terminal -->
+          <div id="panel-pages" class="tab-panel ov-hidden ov-stack-2 flex flex-col flex-1 min-h-0">
+            <div class="p-2 rounded-lg border bg-sidebar ov-stack-1-5 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-1-5">
+                <div class="flex items-center gap-1 flex-wrap">
+                  <div id="pf-lens-group" class="flex items-center gap-1 flex-wrap"></div>
+                  <label class="flex items-center gap-1 text-11 text-sub">
+                    <span data-i18n="pf.personaLabel">세션 라벨</span>
+                    <select id="pf-persona-select" class="ov-input font-mono" style="width:auto;padding:2px 6px;font-size:11px;"></select>
+                  </label>
+                  <button id="pf-cluster-btn" type="button" class="ov-ctrl ov-ctrl-sm" data-i18n="pf.clusterBtn">그룹 묶기</button>
+                </div>
+                <div class="flex items-center gap-1 flex-wrap font-mono">
+                  <input id="pf-search" class="ov-input font-mono" style="width:128px;padding:3px 7px;font-size:11px;" data-i18n-placeholder="pf.searchPlaceholder" placeholder="경로·파일·권한 검색" />
+                  <button id="pf-refresh-btn" type="button" class="ov-ctrl ov-ctrl-sm" data-i18n="pf.refreshBtn">새로고침</button>
+                  <button id="pf-zoom-out" type="button" class="ov-ctrl ov-ctrl-sm">−</button>
+                  <span id="pf-zoom-label" class="min-w-42 text-center text-sub tnum">80%</span>
+                  <button id="pf-zoom-in" type="button" class="ov-ctrl ov-ctrl-sm">+</button>
+                  <button id="pf-zoom-fit" type="button" class="ov-ctrl ov-ctrl-sm" data-i18n="bp.fit">맞춤</button>
+                </div>
+              </div>
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div id="pf-issue-chips" class="flex items-center gap-1 flex-wrap"></div>
+                <span id="pf-dyn-note" class="ov-hidden text-11 font-mono text-warning"></span>
+              </div>
+            </div>
+
+            <div class="ov-pf-workspace flex-1 min-h-0">
+              <div id="pf-viewport" class="ov-pf-viewport border">
+                <div id="pf-stage" class="ov-pf-stage">
+                  <div id="pf-island-lane" class="ov-pf-island-lane ov-hidden">
+                    <span class="font-semibold text-warning" data-i18n="pf.islandTitle">미도달 · 고립 페이지</span>
+                  </div>
+                  <svg id="pf-edges-svg" width="900" height="520" style="position:absolute;left:0;top:0;z-index:2;overflow:visible;"></svg>
+                  <div id="pf-nodes-layer" style="position:relative;z-index:5;"></div>
+                </div>
+              </div>
+              <aside id="pf-inspector" class="ov-pf-inspector border rounded-lg bg-sidebar p-2-5 ov-stack-2 ov-scroll overflow-y-auto"></aside>
+            </div>
+
+            <!-- Collapsible Flow Log Terminal -->
+            <div class="ov-term-shell border rounded-lg bg-deep">
+              <div class="ov-term-head px-2-5 py-1-5 bg-sidebar border-b flex items-center justify-between gap-2 flex-wrap text-11">
+                <div class="flex items-center gap-1-5 flex-wrap">
+                  <span class="font-mono font-semibold text-ink">&gt;_ <span data-i18n="pf.termTitle">플로우 로그 터미널</span></span>
+                  <span id="pf-term-count" class="ov-pill text-10 font-mono tnum">0건</span>
+                  <div id="pf-term-filters" class="flex items-center gap-1 flex-wrap">
+                    <button type="button" data-pft="all" class="ov-ctrl ov-ctrl-sm is-on" data-i18n="pf.termAll">전체</button>
+                    <button type="button" data-pft="NAV" class="ov-ctrl ov-ctrl-sm">NAV</button>
+                    <button type="button" data-pft="AUTH" class="ov-ctrl ov-ctrl-sm">AUTH</button>
+                    <button type="button" data-pft="ERR" class="ov-ctrl ov-ctrl-sm">ERR</button>
+                    <button type="button" data-pft="SNAP" class="ov-ctrl ov-ctrl-sm">SNAP</button>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1 flex-wrap">
+                  <input id="pf-term-search" class="ov-input font-mono" style="width:128px;padding:2px 6px;font-size:11px;" data-i18n-placeholder="pf.termSearchPlaceholder" placeholder="터미널 검색" />
+                  <button id="pf-term-clear" type="button" class="ov-ctrl ov-ctrl-sm" data-i18n="pf.termClear">지우기</button>
+                  <button id="pf-term-toggle" type="button" class="ov-ctrl ov-ctrl-sm" data-i18n="pf.termCollapse">접기</button>
+                </div>
+              </div>
+              <div id="pf-term-body" class="ov-term-body ov-scroll"></div>
+            </div>
+          </div>
+
           <!-- TAB 3: Execution Logs + Replay + Console Sourcemap -->
           <div id="panel-logs" class="tab-panel ov-hidden ov-stack-2-5 ov-scroll overflow-y-auto flex-1 min-h-0">
             <div id="diagnostic-banner" class="p-2-5 rounded-lg border bg-sidebar text-xs flex items-start justify-between gap-2 flex-wrap">
@@ -491,6 +644,7 @@
                 <button data-filter="issue" class="filter-btn ov-ctrl ov-ctrl-sm" data-i18n="logs.filterIssue">경고·오류</button>
                 <button data-filter="provenance" class="filter-btn ov-ctrl ov-ctrl-sm"><span data-i18n="logs.filterProvenance">출처 의심</span> <span id="badge-provenance" class="tnum">0</span></button>
                 <button data-filter="streams" class="filter-btn ov-ctrl ov-ctrl-sm" data-i18n="logs.filterStreams">스트림 (SSE/WS)</button>
+                <button data-filter="mobile" class="filter-btn ov-ctrl ov-ctrl-sm" data-i18n="logs.filter.mobile">모바일 로그</button>
                 <button data-filter="hover" class="filter-btn ov-ctrl ov-ctrl-sm" data-i18n="logs.filterHover">호버</button>
               </div>
               <div class="flex items-center gap-2 text-xs">
@@ -625,6 +779,67 @@
               <div id="db-diff-box" class="overflow-x-auto border rounded-lg"></div>
             </div>
           </div>
+
+          <!-- Real-time Execution Dock + Live Execution Log Terminal -->
+          <section id="ov-live-dock" class="ov-hidden ov-live-dock border rounded-xl bg-card p-2-5 ov-stack-2">
+            <div class="flex items-center justify-between gap-2 flex-wrap border-b pb-1-5 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="ov-dot is-ok"></span>
+                <span class="font-semibold" data-i18n="live.dockTitle">실시간 상태 · 흐름</span>
+              </div>
+              <div class="flex items-center gap-1-5 flex-wrap">
+                <input id="live-path-input" class="ov-input font-mono" style="width:170px;padding:2px 7px;font-size:11px;" data-i18n-placeholder="live.pathPlaceholder" placeholder="감시 경로 (예: game.wave)" />
+                <button id="live-path-add-btn" type="button" class="ov-ctrl ov-ctrl-sm" data-i18n="live.pathAdd">경로 감시</button>
+              </div>
+            </div>
+
+            <div class="ov-live-grid">
+              <div class="ov-stack-2 min-w-0">
+                <div id="live-watches-grid" class="ov-live-watches"></div>
+                <div id="live-entity-wrap" class="ov-stack-2"></div>
+              </div>
+              <div class="ov-stack-1 min-w-0">
+                <div class="flex items-center justify-between gap-1 text-11">
+                  <span id="live-center-title" class="font-semibold text-sub" data-i18n="live.mapTitle">2D 좌표 · 경로 맵</span>
+                  <span id="live-center-badge" class="ov-pill text-10 font-mono">-</span>
+                </div>
+                <canvas id="live-center-canvas" class="ov-live-canvas border rounded-lg bg-deep" width="320" height="190"></canvas>
+              </div>
+              <div class="ov-stack-1 min-w-0">
+                <div class="text-11 font-semibold text-sub" data-i18n="live.timelineTitle">인과 이벤트 타임라인</div>
+                <div id="live-timeline-list" class="ov-live-timeline ov-stack-1 ov-scroll"></div>
+              </div>
+            </div>
+
+            <!-- Collapsible Live Execution Log Terminal -->
+            <div class="ov-term-shell border rounded-lg bg-deep">
+              <div class="ov-term-head px-2-5 py-1-5 bg-sidebar border-b flex items-center justify-between gap-2 flex-wrap text-11">
+                <div class="flex items-center gap-1-5 flex-wrap">
+                  <span class="font-mono font-semibold text-ink">&gt;_ <span data-i18n="live.termTitle">실행 로그 터미널</span></span>
+                  <span id="live-term-count" class="ov-pill text-10 font-mono tnum">0건</span>
+                  <div id="live-term-filters" class="flex items-center gap-1 flex-wrap">
+                    <button type="button" data-ltf="all" class="ov-ctrl ov-ctrl-sm is-on" data-i18n="live.termAll">전체</button>
+                    <button type="button" data-ltf="EVENT" class="ov-ctrl ov-ctrl-sm">EVENT</button>
+                    <button type="button" data-ltf="STATE" class="ov-ctrl ov-ctrl-sm">STATE</button>
+                    <button type="button" data-ltf="NET" class="ov-ctrl ov-ctrl-sm">NET</button>
+                    <button type="button" data-ltf="PERF" class="ov-ctrl ov-ctrl-sm">PERF</button>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1 flex-wrap">
+                  <input id="live-term-search" class="ov-input font-mono" style="width:128px;padding:2px 6px;font-size:11px;" data-i18n-placeholder="live.termSearchPlaceholder" placeholder="터미널 검색" />
+                  <button id="live-term-clear" type="button" class="ov-ctrl ov-ctrl-sm" data-i18n="live.termClear">지우기</button>
+                  <button id="live-term-toggle" type="button" class="ov-ctrl ov-ctrl-sm" data-i18n="pf.termCollapse">접기</button>
+                </div>
+              </div>
+              <div id="live-term-body" class="ov-term-body ov-scroll"></div>
+            </div>
+
+            <div class="flex items-center gap-2 flex-wrap text-11 pt-0-5">
+              <button id="live-pause-btn" type="button" class="ov-ctrl ov-ctrl-sm shrink-0" data-i18n="live.pauseView">보기 일시정지</button>
+              <input id="live-scrub-range" type="range" min="0" max="0" value="0" class="flex-1" data-i18n-title="live.scrubHint" title="최근 30초 기록 되감기 (앱 실행은 멈추지 않습니다)" />
+              <span id="live-scrub-readout" class="font-mono text-sub tnum shrink-0">LIVE</span>
+            </div>
+          </section>
         </div>
       </section>
     </div>

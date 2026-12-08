@@ -9,6 +9,8 @@ on:
       - 'lib/**'
       - 'test/**'
       - 'public/**'
+      - 'examples/**'
+      - 'scripts/**'
       - '.github/workflows/verify-prototype.yml'
   pull_request:
     branches: [main]

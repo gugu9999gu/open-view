@@ -34,13 +34,27 @@ export function buildLiveBlueprintGraph() {
     if (foundScope) scopeList.push(foundScope);
   }
   sel.innerHTML = `<option value="all">${escapeHtml(t("bp.allSummary"))}</option>` +
+    `<option value="live">${escapeHtml(t("bp.liveScope"))}</option>` +
     scopeList.map((s) => `<option value="${escapeHtml(s.path)}">${escapeHtml(s.label)}</option>`).join("");
-  if (prevScope && (prevScope === "all" || scopeList.some((s) => s.path === prevScope))) sel.value = prevScope;
+  if (prevScope && (prevScope === "all" || prevScope === "live" || scopeList.some((s) => s.path === prevScope))) sel.value = prevScope;
   else { state.bpScope = "all"; sel.value = "all"; }
 
   const nodeMap = state.allNodeById;
   const pickedIds = new Set();
-  if (state.bpScope !== "all") {
+  if (state.bpScope === "live") {
+    const heatMap = state.liveHeat?.fnHeatByNodeId;
+    if (heatMap && heatMap.size) {
+      [...heatMap.entries()]
+        .sort((a, b) => (b[1].heat || 0) - (a[1].heat || 0))
+        .slice(0, 32)
+        .forEach(([id]) => { if (nodeMap.has(id)) pickedIds.add(id); });
+    }
+    if (!pickedIds.size) {
+      for (const n of g.nodes) {
+        if (["route", "screen", "state", "function", "api"].includes(n.kind)) { pickedIds.add(n.id); if (pickedIds.size >= 24) break; }
+      }
+    }
+  } else if (state.bpScope !== "all") {
     for (const n of g.nodes) if (n.path === state.bpScope && n.kind !== "project" && n.kind !== "file") pickedIds.add(n.id);
     for (let hop = 0; hop < 2; hop++) {
       for (const e of g.edges || []) {
@@ -50,7 +64,7 @@ export function buildLiveBlueprintGraph() {
     }
   } else {
     for (const n of g.nodes) {
-      if (["route", "state", "api", "db-op", "resource", "function"].includes(n.kind)) { pickedIds.add(n.id); if (pickedIds.size >= 36) break; }
+      if (["route", "screen", "state", "api", "db-op", "resource", "function"].includes(n.kind)) { pickedIds.add(n.id); if (pickedIds.size >= 36) break; }
     }
   }
 
@@ -84,7 +98,7 @@ export function buildLiveBlueprintGraph() {
   const colShift = hasDom ? 1 : 0;
   const cols = hasDom ? [[], [], [], [], [], []] : [[], [], [], [], []];
   for (const n of selectedNodes) {
-    if (n.kind === "route") cols[0].push(n);
+    if (n.kind === "route" || n.kind === "screen") cols[0].push(n);
     else if (n.kind === "state") cols[1 + colShift].push(n);
     else if (n.kind === "function" || n.kind === "file") cols[2 + colShift].push(n);
     else if (n.kind === "api") cols[3 + colShift].push(n);
@@ -92,12 +106,14 @@ export function buildLiveBlueprintGraph() {
   }
 
   const bpNodes = [];
-  const catOf = (k) => (k === "route" ? "ui" : k === "state" ? "state" : k === "api" ? "api" : k === "db-op" || k === "resource" ? "db" : "fn");
+  const catOf = (k) => (k === "route" || k === "screen" ? "ui" : k === "state" ? "state" : k === "api" ? "api" : k === "db-op" || k === "resource" ? "db" : "fn");
   cols.forEach((arr, colIdx) => {
     arr.forEach((n, rowIdx) => {
+      const badgeBase = n.kind === "screen" ? t("bp.kind.screen") : n.kind.toUpperCase();
+      const badge = n.platform ? `${badgeBase} · ${n.platform}` : badgeBase;
       bpNodes.push({
         id: n.id, col: colIdx, y: 28 + rowIdx * 168, cat: catOf(n.kind),
-        title: n.label, fileKey: n.path || "", line: n.line || 1, badge: n.kind.toUpperCase(), unused: Boolean(n.unused),
+        title: n.label, fileKey: n.path || "", line: n.line || 1, badge, unused: Boolean(n.unused),
         summary: n.path ? n.path.split("/").slice(-2).join("/") : (n.status || "resource"),
         code: n.path ? `${n.label} (${n.path}:${n.line || 1})` : `${n.label} [${n.status || "sdk"}]`,
       });
@@ -136,7 +152,59 @@ export function buildLiveBlueprintGraph() {
       }
     }
   }
+  if (state.bpScope === "live" && Array.isArray(state.liveHeat?.rtSources)) {
+    state.liveHeat.rtSources.slice(0, 6).forEach((src, i) => {
+      const sid = `rt-src:${src.id}`;
+      bpNodes.push({
+        id: sid,
+        col: 0,
+        y: 28 + (cols[0].length + i) * 168,
+        cat: "ui",
+        title: src.label || src.type,
+        fileKey: src.resolved?.file || "",
+        line: src.resolved?.line || 1,
+        badge: `${String(src.type || "rt").toUpperCase()} · ${src.hz}/s`,
+        unused: false,
+        summary: `${src.hz}/s · ${src.ms ?? 0}ms`,
+        code: `${src.type}: ${src.label} (${src.hz}/s)`,
+      });
+      if (src.targetNodeId && selectedIdSet.has(src.targetNodeId)) {
+        bpEdges.push({ from: sid, to: src.targetNodeId, kind: "exec", label: `drives ${src.hz}/s` });
+      }
+    });
+  }
   return { nodes: bpNodes, edges: bpEdges, totalAvailable: allSelected.length + domRecs.length };
+}
+
+/** Updates Blueprint node heat overlays in-place without rebuilding DOM on every 5Hz tick. */
+export function applyBlueprintLiveHeat(heat) {
+  const layer = $("bp-nodes-layer");
+  if (!layer) return;
+  const fnMap = heat?.fnHeatByNodeId;
+  layer.querySelectorAll(".bp-node").forEach((el) => {
+    const bid = el.dataset.bpId;
+    const info = fnMap && bid ? fnMap.get(bid) : null;
+    if (!info || !info.heat) {
+      el.classList.remove("is-live", "is-live-steady", "is-live-pulse");
+      el.style.removeProperty("--ov-heat");
+      el.querySelector(".bp-live-stat")?.remove();
+      return;
+    }
+    el.classList.add("is-live");
+    el.classList.toggle("is-live-steady", (info.hz || 0) > 20);
+    el.classList.toggle("is-live-pulse", (info.hz || 0) <= 20);
+    el.style.setProperty("--ov-heat", String(Math.min(1, Math.max(0.15, info.heat)).toFixed(2)));
+    const head = el.querySelector(".bp-node-head");
+    if (head) {
+      let badge = head.querySelector(".bp-live-stat");
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "bp-live-stat ov-pill text-10 font-mono tnum shrink-0";
+        head.appendChild(badge);
+      }
+      badge.textContent = `${info.hz}/s${info.ms !== null && info.ms !== undefined ? ` · ${info.ms}ms` : ""}`;
+    }
+  });
 }
 
 let bpForcedRenderAt = 0;

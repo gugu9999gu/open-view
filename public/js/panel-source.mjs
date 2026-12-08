@@ -152,6 +152,49 @@ export async function renderSourceCodeViewer(scrollToLine = null) {
       scroller.scrollTop = Math.max(0, offset);
     }
   }
+  if (state.liveHeat) applySourceLiveHeat(state.liveHeat);
+}
+
+/** Updates visible source lines in-place with live heat intensity, hit badges, and inline watch values. */
+export function applySourceLiveHeat(heat) {
+  const pre = $("source-code-pre");
+  const fk = state.activeSourceFile;
+  if (!pre || !fk) return;
+  const lineMap = heat?.lineHeatByFile?.get(fk) || null;
+  const watchMap = heat?.inlineWatchByFile?.get(fk) || null;
+  pre.querySelectorAll(".ov-code-line[data-real-line]").forEach((row) => {
+    const ln = Number(row.dataset.realLine);
+    const info = lineMap ? lineMap.get(ln) : null;
+    const watchText = watchMap ? watchMap.get(ln) : null;
+    if (info && info.heat > 0.08) {
+      row.classList.add("ov-line-live-hot");
+      row.style.setProperty("--ov-heat", String(Math.min(1, info.heat).toFixed(2)));
+      if (info.head) {
+        let b = row.querySelector(".ov-live-badge");
+        if (!b) {
+          b = document.createElement("span");
+          b.className = "ov-live-badge";
+          row.appendChild(b);
+        }
+        b.textContent = `${info.hz}/s${info.ms !== null && info.ms !== undefined ? ` · ${info.ms}ms` : ""} ${info.mode || ""}`.trim();
+      }
+    } else {
+      row.classList.remove("ov-line-live-hot");
+      row.style.removeProperty("--ov-heat");
+      row.querySelector(".ov-live-badge")?.remove();
+    }
+    if (watchText) {
+      let w = row.querySelector(".ov-live-watch-chip");
+      if (!w) {
+        w = document.createElement("span");
+        w.className = "ov-live-watch-chip";
+        row.appendChild(w);
+      }
+      w.textContent = `▸ ${watchText}`;
+    } else {
+      row.querySelector(".ov-live-watch-chip")?.remove();
+    }
+  });
 }
 
 export function renderMiniChipStrip() {

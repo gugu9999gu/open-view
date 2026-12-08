@@ -157,6 +157,37 @@ export function renderLogsTab() {
       $("log-feed").classList.add("ov-hidden");
       return;
     }
+    if (state.logFilter === "mobile") {
+      const q = (state.logSearch || "").trim().toLowerCase();
+      const rawLogs = state.traces.mobileLogs || [];
+      const filteredLogs = q
+        ? rawLogs.filter((l) => `${l.channel} ${l.tag} ${l.message}`.toLowerCase().includes(q))
+        : rawLogs;
+      const dropped = state.mobileStatus?.logs?.dropped || 0;
+      const dropBanner = dropped
+        ? `<div class="p-1-5 px-2 rounded border text-11 text-warning bg-sidebar">${escapeHtml(t("mobile.logsDropped", { count: dropped }))}</div>`
+        : "";
+      provSlot.innerHTML = filteredLogs.length
+        ? dropBanner + filteredLogs.slice(-120).reverse().map((item) => {
+            const lvlColor = item.level === "error" ? "var(--error)" : item.level === "warn" ? "var(--warning)" : "var(--sub)";
+            return `
+              <div class="p-2 rounded-lg border bg-card text-xs ov-stack-0-5">
+                <div class="flex items-center justify-between gap-2 font-mono text-10">
+                  <div class="flex items-center gap-1-5 min-w-0">
+                    <span class="ov-pill text-10 text-code">${escapeHtml(item.channel || "LOGCAT")}</span>
+                    <span class="ov-pill text-10" style="color:${lvlColor};border-color:${lvlColor};">${escapeHtml(String(item.level || "info").toUpperCase())}</span>
+                    <span class="text-sub truncate">${escapeHtml(item.tag || "")}</span>
+                  </div>
+                  <span class="text-muted tnum shrink-0">${escapeHtml(String(item.ts || "").slice(11, 19))}</span>
+                </div>
+                <div class="font-mono text-11 text-ink" style="word-break:break-word;">${escapeHtml(item.message || "")}</div>
+              </div>`;
+          }).join("")
+        : dropBanner + `<div class="p-4 text-xs text-muted text-center border rounded-lg bg-card">${escapeHtml(t("logs.mobileEmpty"))}</div>`;
+      provSlot.classList.remove("ov-hidden");
+      $("log-feed").classList.add("ov-hidden");
+      return;
+    }
     if (state.logFilter === "provenance") {
       const disclaimer = state.locale === "ko" && state.provenanceData?.disclaimer
         ? state.provenanceData.disclaimer

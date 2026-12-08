@@ -13,8 +13,12 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { candidatePorts } from '../lib/dev-ports.mjs';
+import { detectMobileProject } from '../lib/mobile-detector.mjs';
+import { locateTool } from '../lib/mobile-devices.mjs';
 import { startMcpStdioServer } from '../lib/mcp-stdio.mjs';
 import { runInspectCli } from '../lib/inspect-cli.mjs';
+
+const VALID_DEVICE_ID_RE = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}|[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})$/;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -44,6 +48,15 @@ const say = (o) => {
   }
   console.log(`Open View Studio ${o.reused ? '(already running)' : 'started'}: ${o.url}`);
   console.log(`Project: ${o.project}`);
+  if (o.mobile?.detected) {
+    console.log(`Mobile stack: ${o.mobile.primary}${o.mobile.webPreview ? ' (web preview supported)' : ' (device/static mode)'}`);
+  }
+  if (o.deviceId) {
+    console.log(`Selected mobile device: ${o.deviceId}`);
+  }
+  if (o.metroUrl) {
+    console.log(`Metro bundler: ${o.metroUrl}`);
+  }
   if (o.target) {
     console.log(`App through Open View (proxy): ${o.proxyUrl}`);
     console.log(`Dev server: ${o.target}${o.devPid ? ` (started by Open View; log: ${o.devLog})` : ''}`);
@@ -144,8 +157,33 @@ async function detectTarget() {
   return null;
 }
 
-// How to start the dev server: the launch.json configuration, else the dev (or start) script.
-function devPlan() {
+// Pure mobile dev plan helper for Expo / Flutter / Ionic / React Native (tested directly in launch.test.mjs).
+export function mobileDevPlan(detection, { mobileFlag = false, flutterAvailable = true } = {}) {
+  if (!detection?.detected) return null;
+  const planId = detection.webPreview?.plan?.id || null;
+  if (planId === 'expo-web' && (mobileFlag || detection.webPreview?.available)) {
+    return { script: 'npx expo start --web', kind: 'web', injectPreload: false };
+  }
+  if (planId === 'flutter-web') {
+    if (!flutterAvailable) return null;
+    return { script: 'flutter run -d web-server --web-hostname 127.0.0.1', kind: 'web', injectPreload: false };
+  }
+  if (planId === 'ionic-serve') {
+    return { script: 'npx ionic serve', kind: 'web', injectPreload: false };
+  }
+  if (detection.metro?.expected) {
+    const isExpo = (detection.stacks || []).some((s) => s.id === 'expo');
+    return {
+      script: isExpo ? 'npx expo start' : 'npx react-native start',
+      kind: 'metro',
+      injectPreload: false,
+    };
+  }
+  return null;
+}
+
+// How to start the dev server: the launch.json configuration, else package.json dev/start, else mobile plan.
+function devPlan(mobileDetection = detectMobileProject(project), mobileFlag = args.includes('--mobile')) {
   const pkg = readJson('package.json') || {};
   const cfg = (readJson('.claude/launch.json')?.configurations || []).find((c) => c && c.runtimeExecutable);
   if (cfg) {
@@ -155,20 +193,49 @@ function devPlan() {
     if (name && pkg.scripts?.[name]) return { script: pkg.scripts[name] };
     return { cmd: [exe, ...a].map((s) => (/\s/.test(s) ? `"${s}"` : s)).join(' ') };
   }
+  if (mobileFlag && mobileDetection?.detected) {
+    const mPlan = mobileDevPlan(mobileDetection, { mobileFlag: true, flutterAvailable: Boolean(locateTool('flutter')) });
+    if (mPlan) return mPlan;
+  }
   const script = pkg.scripts?.dev || pkg.scripts?.start;
-  return script ? { script } : null;
+  if (script) {
+    if (mobileDetection?.detected && /^(?:npx\s+)?(?:expo\s+start|react-native\s+start)\b/.test(String(script).trim())) {
+      const hasWebFlag = /\s--web\b/.test(script);
+      return {
+        script,
+        kind: hasWebFlag || (mobileFlag && mobileDetection.webPreview?.kind === 'expo-web') ? 'web' : 'metro',
+        injectPreload: false,
+      };
+    }
+    return { script };
+  }
+  return mobileDevPlan(mobileDetection, { mobileFlag, flutterAvailable: Boolean(locateTool('flutter')) });
 }
 
 // The command with its port moved to `port`; `movable` is false when only the PORT variable can move it.
-export function commandForPort(plan, port) {
+export function commandForPort(plan, port, { mobileFlag = false, expoWeb = false } = {}) {
   if (plan.cmd) return { command: plan.cmd, movable: false };
   const s = String(plan.script).trim();
   if (/[&|;]/.test(s)) return { command: s, movable: false };
+  if (/^flutter\s+run\b/.test(s)) {
+    const cleanPort = Number.isInteger(Number(port)) ? Number(port) : 8080;
+    if (/--web-port[ =]\d+/.test(s)) {
+      return { command: s.replace(/(--web-port[ =])\d+/, `$1${cleanPort}`), movable: true };
+    }
+    return { command: `${s} --web-port ${cleanPort}`, movable: true };
+  }
   const flag = /((?:^|\s)(?:-p|--port)[ =])\d{2,5}\b/;
   if (flag.test(s)) return { command: s.replace(flag, `$1${port}`), movable: true };
   const stripped = s
     .replace(/^(?:cross-env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S+)+\s+)/, '')
     .replace(/^(?:npx|pnpx|bunx|pnpm\s+exec|yarn\s+run|bun\s+--bun)\s+/, '');
+  if (/^expo\s+start\b/.test(stripped)) {
+    const addWeb = (mobileFlag || expoWeb) && !/\s--web\b/.test(s) ? ' --web' : '';
+    return { command: `${s}${addWeb} --port ${port}`, movable: true };
+  }
+  if (/^(?:ionic\s+serve|react-native\s+start)\b/.test(stripped)) {
+    return { command: `${s} --port ${port}`, movable: true };
+  }
   if (/^(?:next\s+dev|storybook\s+dev)\b/.test(stripped)) return { command: `${s} -p ${port}`, movable: true };
   if (/^(?:vite(?:\s+dev)?|react-router\s+dev|remix\s+vite:dev|astro\s+dev|nuxt\s+dev|nuxi\s+dev|ng\s+serve|wrangler(?:\s+pages)?\s+dev|svelte-kit\s+dev)\b/.test(stripped)) {
     return { command: `${s} --port ${port}`, movable: true };
@@ -312,30 +379,48 @@ async function main() {
   if (args.includes('--inspect')) {
     const rawTopic = opt('--inspect');
     const topic = rawTopic && !rawTopic.startsWith('--') ? rawTopic : 'status';
-    const out = await runInspectCli({ projectRoot: project, topic, asJson: args.includes('--json') });
+    const inspectArgs = {};
+    for (const [flag, key] of [['--lens', 'lens'], ['--route', 'page'], ['--name', 'name']]) {
+      const v = opt(flag);
+      if (v && !v.startsWith('--')) inspectArgs[key] = v;
+    }
+    const out = await runInspectCli({ projectRoot: project, topic, asJson: args.includes('--json'), args: inspectArgs });
     console.log(out);
     return;
   }
   let prev = readState();
   if (args.includes('--stop')) return say(await stopAll(prev));
 
+  const mobileDetection = detectMobileProject(project);
+  const mobileFlag = args.includes('--mobile');
+  const rawDeviceId = opt('--device');
+  const deviceId = rawDeviceId && VALID_DEVICE_ID_RE.test(rawDeviceId) ? rawDeviceId : null;
+  if (rawDeviceId && !deviceId) {
+    throw new Error('Invalid --device identifier.');
+  }
+
   const running = Boolean(prev && alive(prev.pid) && (await isOpenViewPort(prev.port)));
   if (args.includes('--status')) {
     // Read-only check for the Claude Code band: never starts anything.
-    const webProject = fs.existsSync(path.join(project, 'package.json'));
+    const webProject = fs.existsSync(path.join(project, 'package.json')) || mobileDetection.detected;
     const target = running
       ? (prev.target && (await answering(portOf(prev.target))) ? prev.target : null)
       : await detectTarget();
     const devPid = prev?.devPid && alive(prev.devPid) ? prev.devPid : undefined;
-    const canStartDev = !target && Boolean(devPlan());
-    return console.log(JSON.stringify({ ...(running ? prev : { project }), running, webProject, target, devPid, canStartDev }));
+    const canStartDev = !target && Boolean(devPlan(mobileDetection, mobileFlag));
+    const mobile = {
+      detected: mobileDetection.detected,
+      primary: mobileDetection.primary,
+      webPreview: Boolean(mobileDetection.webPreview?.available),
+    };
+    return console.log(JSON.stringify({ ...(running ? prev : { project }), running, webProject, target, devPid, canStartDev, mobile }));
   }
   if (args.includes('--dev-only') && !running) return say(await startDevAlone());
   let keep = null;
   if (running) {
     // A Studio whose dev server is gone (or never was) is restarted below, so the next run attaches instead of staying static.
     const targetAlive = Boolean(prev.target && (await answering(portOf(prev.target))));
-    const canAttach = Boolean(opt('--target')) || Boolean(await detectTarget()) || (!args.includes('--no-dev') && devPlan());
+    const canAttach = Boolean(opt('--target')) || Boolean(await detectTarget()) || (!args.includes('--no-dev') && devPlan(mobileDetection, mobileFlag));
     if (targetAlive || !canAttach) return say({ ...prev, reused: true });
     await stopAll(prev);
     // The restarted Studio keeps its port and token, so Studio tabs already open keep working.
@@ -349,39 +434,60 @@ async function main() {
   for (let i = 0; keep && i < 30 && !(await portFree(port)); i++) await sleep(100);
   while (!(await portFree(port)) && port < 4417) port += 1;
   const token = /^[0-9a-f]{64}$/.test(keep?.token || '') ? keep.token : crypto.randomBytes(32).toString('hex');
+  const ingestToken = /^[0-9a-f]{64}$/.test(keep?.ingestToken || '') ? keep.ingestToken : crypto.randomBytes(32).toString('hex');
   const ingestUrl = `http://127.0.0.1:${port}/api/ingest`;
 
   let target = await detectTarget();
+  let metroUrl = null;
   let proxyPort = opt('--proxy-port') ?? '0';
   let dev = null;
   let oauthHint = null;
   const canonical = candidatePorts(project)[0];
-  const plan = !target && !args.includes('--no-dev') ? devPlan() : null;
+  const plan = !target && !args.includes('--no-dev') ? devPlan(mobileDetection, mobileFlag) : null;
 
   if (plan) {
-    const wanted = Number(opt('--proxy-port')) || canonical;
-    let devPort = canonical + 1;
-    while ((devPort === wanted || !(await portFree(devPort))) && devPort < canonical + 100) devPort += 1;
-    const { command } = commandForPort(plan, devPort);
-    const proxyFree = await portFree(wanted);
-    const authUrl = proxyFree ? authUrlOverride(`http://localhost:${wanted}`) : null;
-    const nodeOptions = `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ''}--import ${preloadUrl}`;
-    const child = startDev(command, devPort, {
-      NODE_OPTIONS: nodeOptions,
-      OPEN_VIEW_INGEST_URL: ingestUrl,
-      OPEN_VIEW_TOKEN: token,
-      ...(authUrl ? { AUTH_URL: authUrl, NEXTAUTH_URL: authUrl } : {}),
+    const isMetro = plan.kind === 'metro';
+    const wanted = Number(opt('--proxy-port')) || (isMetro ? (mobileDetection.metro?.port || 8081) : canonical);
+    let devPort = isMetro ? wanted : canonical + 1;
+    while ((!isMetro && devPort === wanted) || !(await portFree(devPort))) {
+      devPort += 1;
+      if (devPort > wanted + 100) break;
+    }
+    const { command } = commandForPort(plan, devPort, {
+      mobileFlag,
+      expoWeb: mobileDetection.webPreview?.kind === 'expo-web',
     });
+    const proxyFree = !isMetro && (await portFree(wanted));
+    const authUrl = proxyFree ? authUrlOverride(`http://localhost:${wanted}`) : null;
+    const injectPreload = plan.injectPreload !== false;
+    const nodeOptions = `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ''}--import ${preloadUrl}`;
+    const extraEnv = injectPreload
+      ? {
+          NODE_OPTIONS: nodeOptions,
+          OPEN_VIEW_INGEST_URL: ingestUrl,
+          OPEN_VIEW_TOKEN: token,
+          ...(authUrl ? { AUTH_URL: authUrl, NEXTAUTH_URL: authUrl } : {}),
+        }
+      : {
+          OPEN_VIEW_INGEST_URL: ingestUrl,
+          OPEN_VIEW_INGEST_TOKEN: ingestToken,
+        };
+    const child = startDev(command, devPort, extraEnv);
     dev = { devPid: child.pid, devPort, devCommand: command, devLog: devLogFile, authUrl };
     try {
-      target = await waitForDev(child, [...new Set([devPort, canonical])], 90000);
+      const startedUrl = await waitForDev(child, [...new Set([devPort, wanted])], 90000);
+      if (isMetro) {
+        metroUrl = startedUrl;
+      } else {
+        target = startedUrl;
+      }
     } catch (e) {
       if (alive(child.pid)) killTree(child.pid);
       throw e;
     }
-    dev.devPort = portOf(target);
+    dev.devPort = portOf(target || metroUrl);
     // Only when the app left its own port can the proxy take it.
-    if (dev.devPort !== wanted && (await portFree(wanted))) proxyPort = String(wanted);
+    if (!isMetro && dev.devPort !== wanted && (await portFree(wanted))) proxyPort = String(wanted);
   } else if (target && portOf(target) === canonical && !opt('--proxy-port')) {
     oauthHint = `OAuth login (Google etc.) needs the app's own port :${canonical}, which your dev server holds. To log in through Open View, stop that dev server and run Open View again: it starts the app on another port and serves it on :${canonical}.`;
   }
@@ -389,9 +495,12 @@ async function main() {
   const out = openLog(logFile);
   const serverArgs = [path.join(root, 'server.mjs'), '--project', project, '--port', String(port)];
   if (target) serverArgs.push('--target', target, '--proxy-port', String(proxyPort));
+  if (deviceId) serverArgs.push('--device', deviceId);
+  if (metroUrl) serverArgs.push('--metro', metroUrl);
+  if (dev?.devLog) serverArgs.push('--dev-log', dev.devLog);
   const child = spawn(process.execPath, serverArgs, {
     cwd: root, detached: true, stdio: ['ignore', out, out], windowsHide: true,
-    env: { ...process.env, OPEN_VIEW_STUDIO_TOKEN: token },
+    env: { ...process.env, OPEN_VIEW_STUDIO_TOKEN: token, OPEN_VIEW_INGEST_TOKEN: ingestToken },
   });
   child.unref();
 
@@ -400,9 +509,15 @@ async function main() {
   const owned = prev?.devPid && alive(prev.devPid)
     ? { devPid: prev.devPid, devPort: prev.devPort, devCommand: prev.devCommand, devLog: prev.devLog, devAlone: true } : null;
   const state = {
-    pid: child.pid, project, target, ...started, ...(dev || owned || {}), oauthHint,
+    pid: child.pid, project, target, metroUrl, deviceId, ...started, ...(dev || owned || {}), oauthHint,
     preload: preloadUrl,
     ingestUrl,
+    ingestToken,
+    mobile: {
+      detected: mobileDetection.detected,
+      primary: mobileDetection.primary,
+      webPreview: Boolean(mobileDetection.webPreview?.available),
+    },
   };
   if (!isSafeStatePath(stateFile)) throw new Error('Refusing symlinked state file path.');
   fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 });
