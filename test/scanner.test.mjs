@@ -153,3 +153,62 @@ test('loopback host allowlist rejects DNS rebinding hosts', () => {
   assert(authorizedHost('localhost:4317', 4317));
   assert(!authorizedHost('attacker.invalid:4317', 4317));
 });
+
+test('oversized route files are still registered with imports; script/test bloat is skipped in app projects', async () => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'open-view-big-'));
+  try {
+    const w = async (rel, src) => {
+      await fs.mkdir(path.join(d, path.dirname(rel)), { recursive: true });
+      await fs.writeFile(path.join(d, rel), src);
+    };
+    await w('src/components/packing-checklist-dialog.tsx', 'export function PackingChecklistDialog() { return <div>x</div>; }');
+    const rows = Array.from({ length: 9000 }, (_, i) => `      <div className="row-${i}"><span>{"item ${i}"}</span></div>`).join('\n');
+    const big = `import { PackingChecklistDialog } from '../../../components/packing-checklist-dialog';
+export default function OrdersPage() {
+  return (
+    <main>
+      <PackingChecklistDialog />
+${rows}
+    </main>
+  );
+}
+`;
+    assert.ok(Buffer.byteLength(big) > 512 * 1024 && Buffer.byteLength(big) < 2 * 1024 * 1024);
+    await w('src/app/sales/orders/page.tsx', big);
+    await w('scripts/test-orders.js', 'export function t() { return 1; }');
+    await w('scripts/migration/001.ts', 'export const m = 1;');
+    await w('functions/scripts/seed.ts', 'export const s = 1;');
+    await w('src/lib/__tests__/x.ts', 'export const a = 1;');
+    await w('src/lib/util.spec.ts', 'export const b = 1;');
+    await w('src/mocks/customers.ts', 'export const customers = [];');
+
+    const g = await scanProject(d);
+    const route = g.nodes.find((n) => n.kind === 'route' && n.label === '/sales/orders');
+    assert.ok(route, 'oversized page.tsx must still register its route');
+    assert.ok(g.fileMeta['src/app/sales/orders/page.tsx'].resolvedImports.includes('src/components/packing-checklist-dialog.tsx'));
+    assert.ok(!g.unused.items.some((u) => u.file === 'src/components/packing-checklist-dialog.tsx'), 'imported component must not be unused');
+    assert.ok(g.uiElements['src/app/sales/orders/page.tsx'].length <= 60);
+    const paths = g.nodes.filter((n) => n.kind === 'file').map((n) => n.path);
+    for (const bloat of ['scripts/test-orders.js', 'scripts/migration/001.ts', 'functions/scripts/seed.ts', 'src/lib/__tests__/x.ts', 'src/lib/util.spec.ts']) {
+      assert.ok(!paths.includes(bloat), `${bloat} must be skipped`);
+    }
+    assert.ok(paths.includes('src/mocks/customers.ts'));
+  } finally {
+    await fs.rm(d, { recursive: true, force: true });
+  }
+});
+
+test('route entry files are read before maxFiles truncation', async () => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'open-view-prio-'));
+  try {
+    await fs.mkdir(path.join(d, 'src/aaa'), { recursive: true });
+    await fs.mkdir(path.join(d, 'src/app/zz'), { recursive: true });
+    for (let i = 0; i < 5; i++) await fs.writeFile(path.join(d, 'src/aaa', `h${i}.ts`), 'export const x = 1;');
+    await fs.writeFile(path.join(d, 'src/app/zz/page.tsx'), 'export default function P() { return <main />; }');
+    const g = await scanProject(d, { maxFiles: 2 });
+    assert.equal(g.coverage.truncated, true);
+    assert.ok(g.nodes.some((n) => n.kind === 'route' && n.label === '/zz'));
+  } finally {
+    await fs.rm(d, { recursive: true, force: true });
+  }
+});

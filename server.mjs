@@ -21,7 +21,7 @@ import { detectMobileProject } from './lib/mobile-detector.mjs';
 import { createMobileBridge, ANDROID_SERIAL_RE, IOS_UDID_RE } from './lib/mobile-devices.mjs';
 import { parseFlutterDebugUri } from './lib/mobile-vm.mjs';
 import { buildPageFlow, evaluatePersonaLens, routeMatchesPattern } from './lib/flow-graph.mjs';
-import { inspectGitWorkspace, resolveVerifiedWorktree, switchGitBranch, validateBranchName, createManagedDevController, loopbackAnswers, pathKey } from './lib/git-worktree.mjs';
+import { inspectGitWorkspace, inspectGitWorkspaceAsync, resolveVerifiedWorktree, switchGitBranch, validateBranchName, createManagedDevController, loopbackAnswers, pathKey } from './lib/git-worktree.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -338,13 +338,19 @@ export function createServer({
             scheduleIdleUnusedSync();
           },
           onStyleChanged: (files) => {
-            designCache = null;
-            designPromise = null;
-            ++designSeq;
-            traceHub.broadcast({ kind: 'design-updated', files });
+            if (designDebounceTimer) clearTimeout(designDebounceTimer);
+            designDebounceTimer = setTimeout(() => {
+              designDebounceTimer = null;
+              designCache = null;
+              designPromise = null;
+              ++designSeq;
+              traceHub.broadcast({ kind: 'design-updated', files });
+            }, 500);
           },
           onEnvChanged: () => {
             remoteDbCache = null;
+            envCache = null;
+            envPromise = null;
             traceHub.broadcast({ kind: 'env-updated' });
           },
         })
@@ -352,26 +358,46 @@ export function createServer({
   let watcher = makeWatcher();
   const emptyMobileDetection = () => ({ detected: false, primary: null, stacks: [], appIds: { android: null, ios: null }, dirs: { android: null, ios: null }, webPreview: { available: false, kind: null, defaultPort: null, plan: null }, metro: { expected: false, port: 8081 }, notes: [] });
 
-  // Git workspace summary for /api/config, cached briefly so the config endpoint stays fast.
+  // Non-blocking git workspace cache with in-flight deduplication so /api/config & /api/git never stall other routes.
   let gitCache = null;
   let gitSummaryCache = null;
+  let gitInFlight = null;
+  let gitSummaryInFlight = null;
+  let envCache = null;
+  let envPromise = null;
+  let designDebounceTimer = null;
   const managedDev = createManagedDevController();
-  function gitWorkspace(force = false, { includeSiblingStates = true } = {}) {
+  async function gitWorkspace(force = false, { includeSiblingStates = true } = {}) {
     if (!activeProject) return inspectGitWorkspace(null);
+    const dir = activeProject;
     if (includeSiblingStates) {
-      if (!force && gitCache && Date.now() - gitCache.at < 5000 && gitCache.dir === activeProject) return gitCache.data;
-      const data = inspectGitWorkspace(activeProject, { includeSiblingStates: true });
-      gitCache = { at: Date.now(), dir: activeProject, data };
-      gitSummaryCache = gitCache;
-      return data;
+      if (!force && gitCache && Date.now() - gitCache.at < 10_000 && gitCache.dir === dir) return gitCache.data;
+      if (!force && gitInFlight && gitInFlight.dir === dir) return gitInFlight.promise;
+      const promise = inspectGitWorkspaceAsync(dir, { includeSiblingStates: true }).then((data) => {
+        if (activeProject === dir) {
+          gitCache = { at: Date.now(), dir, data };
+          gitSummaryCache = gitCache;
+        }
+        return data;
+      }).finally(() => {
+        if (gitInFlight?.promise === promise) gitInFlight = null;
+      });
+      gitInFlight = { dir, promise };
+      return promise;
     }
-    if (!force && gitSummaryCache && Date.now() - gitSummaryCache.at < 5000 && gitSummaryCache.dir === activeProject) return gitSummaryCache.data;
-    const data = inspectGitWorkspace(activeProject, { includeSiblingStates: false });
-    gitSummaryCache = { at: Date.now(), dir: activeProject, data };
-    return data;
+    if (!force && gitSummaryCache && Date.now() - gitSummaryCache.at < 10_000 && gitSummaryCache.dir === dir) return gitSummaryCache.data;
+    if (!force && gitSummaryInFlight && gitSummaryInFlight.dir === dir) return gitSummaryInFlight.promise;
+    const promise = inspectGitWorkspaceAsync(dir, { includeSiblingStates: false }).then((data) => {
+      if (activeProject === dir) gitSummaryCache = { at: Date.now(), dir, data };
+      return data;
+    }).finally(() => {
+      if (gitSummaryInFlight?.promise === promise) gitSummaryInFlight = null;
+    });
+    gitSummaryInFlight = { dir, promise };
+    return promise;
   }
-  function gitSummary() {
-    const g = gitWorkspace(false, { includeSiblingStates: false });
+  async function gitSummary() {
+    const g = await gitWorkspace(false, { includeSiblingStates: false });
     const cur = g.current;
     return {
       isGitRepo: g.isGitRepo,
@@ -380,7 +406,8 @@ export function createServer({
       detached: Boolean(cur?.detached),
       worktreeName: cur?.worktreeName || null,
       worktreePath: cur?.worktreePath || null,
-      dirtyCount: cur?.dirtyCount ?? 0,
+      dirtyCount: cur ? cur.dirtyCount : null,
+      dirtyUnknown: Boolean(cur?.dirtyUnknown),
       worktreeCount: g.worktrees.length,
       branchCount: g.branches.length,
       managedDev: managedDev.getStatus(),
@@ -405,9 +432,13 @@ export function createServer({
     designPromise = null;
     ++designSeq;
     remoteDbCache = null;
+    envCache = null;
+    envPromise = null;
     publicFilesCache = null;
     gitCache = null;
     gitSummaryCache = null;
+    gitInFlight = null;
+    gitSummaryInFlight = null;
     traceHub.pageSnapshots?.clear?.();
     proxyInstance?.setProjectRoot?.(activeProject);
     proxyInstance?.clearReplayCache?.();
@@ -460,7 +491,7 @@ export function createServer({
 
     // Keep a monorepo sub-folder (e.g. apps/web) when moving to another worktree.
     if (switchedToWorktree) {
-      const curRoot = gitWorkspace().repoRoot;
+      const curRoot = (await gitWorkspace(false, { includeSiblingStates: false })).repoRoot;
       const rel = curRoot ? path.relative(curRoot, activeProject) : '';
       const sub = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? path.join(nextDir, rel) : null;
       if (sub && fsSync.existsSync(sub)) nextDir = sub;
@@ -521,7 +552,7 @@ export function createServer({
       }
     }
 
-    const git = gitWorkspace(true);
+    const git = await gitWorkspace(true);
     const config = await currentConfigPayload();
     traceHub.broadcast({ kind: 'git-switched', git: config.git, config });
     traceHub.broadcast({ kind: 'graph-updated', files: [], fullScan: true });
@@ -608,7 +639,7 @@ export function createServer({
         metroUrl,
         flutterVmUri,
       },
-      git: gitSummary(),
+      git: await gitSummary(),
     };
   }
 
@@ -769,7 +800,7 @@ export function createServer({
             return send(200, await currentConfigPayload());
           }
           if (url.pathname === '/api/git') {
-            return send(200, { ...gitWorkspace(url.searchParams.get('refresh') === '1'), managedDev: managedDev.getStatus() });
+            return send(200, { ...(await gitWorkspace(url.searchParams.get('refresh') === '1')), managedDev: managedDev.getStatus() });
           }
           if (url.pathname === '/api/source') {
             const fileParam = url.searchParams.get('file') || '';
@@ -777,12 +808,28 @@ export function createServer({
             return send(200, sourceData);
           }
           if (url.pathname === '/api/env') {
-            const g = await ensureGraph(false);
-            const resources = (g.nodes || []).filter((n) => n.kind === 'resource');
-            const envMeta = await inspectEnvMetadata(activeProject, {
-              envRefs: g.envRefs || [],
-              resources,
-            });
+            let envMeta;
+            const dir = activeProject;
+            if (envCache && envCache.dir === dir && Date.now() - envCache.at < 10_000) {
+              envMeta = envCache.data;
+            } else {
+              if (!envPromise || envPromise.dir !== dir) {
+                const promise = (async () => {
+                  const g = await ensureGraph(false);
+                  const resources = (g.nodes || []).filter((n) => n.kind === 'resource');
+                  const data = await inspectEnvMetadata(dir, {
+                    envRefs: g.envRefs || [],
+                    resources,
+                  });
+                  if (activeProject === dir) envCache = { at: Date.now(), dir, data };
+                  return data;
+                })().finally(() => {
+                  if (envPromise?.promise === promise) envPromise = null;
+                });
+                envPromise = { dir, promise };
+              }
+              envMeta = await envPromise.promise;
+            }
             const remoteConns = (envMeta.dbConnections || []).filter((c) => c.status === 'configured-remote');
             remoteDbCache = {
               detected: remoteConns.length > 0,
@@ -1187,6 +1234,10 @@ export function createServer({
     if (idleUnusedTimer) {
       clearTimeout(idleUnusedTimer);
       idleUnusedTimer = null;
+    }
+    if (designDebounceTimer) {
+      clearTimeout(designDebounceTimer);
+      designDebounceTimer = null;
     }
     if (devLogTailTimer) {
       clearInterval(devLogTailTimer);

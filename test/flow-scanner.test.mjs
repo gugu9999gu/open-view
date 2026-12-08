@@ -93,3 +93,58 @@ test('flow-scanner extracts mobile navigation refs for Flutter, Android, and iOS
   const swiftRefs = extractMobileNavRefs(`NavigationLink(destination: OrdersView()) { Text("Orders") }`, 'ContentView.swift', 'ios');
   assert.deepEqual(swiftRefs.map((r) => r.target), ['OrdersView']);
 });
+
+test('flow-scanner ignores typeof role checks, primitive names, permission verbs, and non-guard utility comparisons', () => {
+  const token = parse(`
+    export function readRole(claims) {
+      if (typeof claims.role === "string") return claims.role;
+      if (claims.role === "authenticated") throw new Error("no");
+      return null;
+    }
+  `, 'src/lib/shared/supabase-client-access-token.ts');
+  assert.equal(token.guardRefs.some((g) => (g.roles || []).includes('string')), false);
+  assert.equal(token.guardRefs.some((g) => (g.roles || []).includes('authenticated')), false);
+
+  const perms = parse(`
+    export async function Page() {
+      if (!hasPermission(user, 'approve')) redirect('/login');
+      await requirePermission('list');
+      return <div />;
+    }
+  `, 'app/ops/page.tsx');
+  assert.equal(perms.guardRefs.some((g) => (g.roles || []).length > 0), false);
+  assert.ok(perms.guardRefs.some((g) => g.level === 'auth' && g.kind === 'hasPermission()'));
+
+  const util = parse(`
+    export function isOwner(member) { return member.role === "owner"; }
+    export const label = (m) => (m.role === "viewer" ? "read-only" : "editor");
+  `, 'src/lib/workspace.ts');
+  assert.equal(util.guardRefs.some((g) => g.level === 'role'), false);
+
+  const render = parse(`
+    export default function Panel({ user }) {
+      if (user.role !== "admin") return null;
+      return <div>Admin</div>;
+    }
+  `, 'components/AdminPanel.tsx');
+  assert.ok(render.guardRefs.some((g) => g.level === 'role' && g.roles.includes('admin')));
+});
+
+test('flow-scanner extracts sidebar/menu config hrefs only from nav-like files', () => {
+  const sidebar = parse(`
+    const items = [
+      { label: 'Campaigns', href: '/ads/campaigns' },
+      { label: 'Orders', href: '/sales/orders?tab=all' },
+      { label: 'Logo', href: '/logo.svg' },
+      { label: 'API', href: '/api/health' },
+      { label: 'Ext', href: '//cdn.example.com' },
+    ];
+    export function Sidebar() { return <nav>{items.map((i) => <Link href={i.href}>{i.label}</Link>)}</nav>; }
+  `, 'src/components/layout/sidebar.tsx');
+  const cfg = sidebar.navRefs.filter((r) => r.fromConfig).map((r) => r.target);
+  assert.deepEqual(cfg, ['/ads/campaigns', '/sales/orders']);
+  assert.ok(sidebar.navRefs.every((r) => !r.fromConfig || (r.via === 'link' && r.confidence === 'exact')));
+
+  const schema = parse(`export const spec = [{ path: '/tmp/out', to: '/x' }];`, 'src/lib/export-schema.ts');
+  assert.equal(schema.navRefs.length, 0);
+});

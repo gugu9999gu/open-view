@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import { createServer } from '../server.mjs';
-import { inspectGitWorkspace, validateBranchName, resolveVerifiedWorktree } from '../lib/git-worktree.mjs';
+import { inspectGitWorkspace, inspectGitWorkspaceAsync, parseStatusPorcelain, validateBranchName, resolveVerifiedWorktree } from '../lib/git-worktree.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', windowsHide: true });
 const devServer = (label) => `const http = require('http');
@@ -164,6 +164,7 @@ test('clean checkout switch and branch-in-other-worktree handling', async () => 
     assert.equal(back.status, 200);
     assert.equal(git(mainDir, 'branch', '--show-current').trim(), 'main');
   } finally {
+    try { git(mainDir, 'switch', '--', 'main'); } catch {}
     await s.inst.close();
   }
 });
@@ -196,4 +197,19 @@ test('worktree switch starts that worktree\'s dev server, proxies it, and close(
   while (alive(pid) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
   assert.equal(alive(pid), false, 'managed dev server must be stopped on close');
   assert.equal(s.inst.managedDev.getStatus().running, false);
+});
+
+test('inspectGitWorkspaceAsync matches sync results and parseStatusPorcelain handles >20k dirty lines', async () => {
+  const bigStatus = Array.from({ length: 20500 }, (_, i) => (i % 3 === 0 ? `?? file-${i}.txt` : ` M src/file-${i}.ts`)).join('\n');
+  const parsed = parseStatusPorcelain(bigStatus);
+  assert.equal(parsed.total, 20500);
+  assert.equal(parsed.untracked, 6834);
+  assert.equal(parsed.modified, 13666);
+
+  const info = await inspectGitWorkspaceAsync(mainDir);
+  assert.equal(info.isGitRepo, true);
+  assert.equal(info.current.branch, 'main');
+  assert.equal(info.current.dirtyUnknown, false);
+  assert.equal(typeof info.current.dirtyCount, 'number');
+  assert.equal(info.worktrees.length, 2);
 });

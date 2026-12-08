@@ -134,3 +134,66 @@ test('flow-graph detects orphans, unreachable islands, dead-ends, broken links, 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+async function writeTree(dir, files) {
+  for (const [rel, src] of Object.entries(files)) {
+    await fs.mkdir(path.join(dir, path.dirname(rel)), { recursive: true });
+    await fs.writeFile(path.join(dir, rel), src);
+  }
+}
+
+test('flow-graph links sidebar config hrefs imported transitively by layout through the Layout Hub', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ov-flow-sidebar-'));
+  try {
+    await writeTree(dir, {
+      'src/app/layout.tsx': `import { AppShell } from '@/components/layout/app-shell';
+        export default function RootLayout({ children }) { return <AppShell>{children}</AppShell>; }`,
+      'src/components/layout/app-shell.tsx': `import { Sidebar } from './sidebar';
+        export function AppShell({ children }) { return <div><Sidebar />{children}</div>; }`,
+      'src/components/layout/sidebar.tsx': `const NAV = [
+          { label: 'Campaigns', href: '/ads/campaigns' },
+          { label: 'Orders', href: '/sales/orders' },
+        ];
+        export function Sidebar() { return <nav>{NAV.map((n) => <Link key={n.href} href={n.href}>{n.label}</Link>)}</nav>; }`,
+      'src/app/page.tsx': `export default function Home() { return <main>Home</main>; }`,
+      'src/app/ads/campaigns/page.tsx': `export default function C() { return <main>C</main>; }`,
+      'src/app/sales/orders/page.tsx': `export default function O() { return <main>O</main>; }`,
+      'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['./src/*'] } } }),
+    });
+    const flow = buildPageFlow(await scanProject(dir));
+    assert.equal(flow.hubs.length, 1);
+    for (const pattern of ['/ads/campaigns', '/sales/orders']) {
+      const page = flow.pages.find((p) => p.pattern === pattern);
+      assert.ok(page.depth >= 0, `${pattern} must be reachable`);
+      assert.equal(flow.findings.some((f) => (f.kind === 'orphan' || f.kind === 'unreachable') && (f.pageIds || [f.pageId]).includes(page.id)), false, `${pattern} must not be orphan/unreachable`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('flow-graph does not propagate role checks from shared helpers, but does from guard wrappers', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ov-flow-guards-'));
+  try {
+    await writeTree(dir, {
+      'src/lib/workspace.ts': `export function assertMember(m) { if (m.role !== 'owner') throw new Error('x'); return m; }`,
+      'src/components/role-gate.tsx': `export function RoleGate({ user, children }) {
+          if (user.role !== 'manager') redirect('/login');
+          return children;
+        }`,
+      'src/app/page.tsx': `import { assertMember } from '../lib/workspace';
+        export default function Home() { assertMember({}); return <main><Link href="/reports">R</Link></main>; }`,
+      'src/app/reports/page.tsx': `import { RoleGate } from '../../components/role-gate';
+        export default function Reports() { return <RoleGate><main>R</main></RoleGate>; }`,
+      'src/app/login/page.tsx': `export default function Login() { return <main>L</main>; }`,
+    });
+    const flow = buildPageFlow(await scanProject(dir));
+    const home = flow.pages.find((p) => p.pattern === '/');
+    const reports = flow.pages.find((p) => p.pattern === '/reports');
+    assert.equal(home.access.roles.includes('owner'), false, 'shared helper must not restrict unrelated pages');
+    assert.ok(reports.access.roles.includes('manager'), 'guard wrapper (redirects) must propagate');
+    assert.equal(flow.roles.includes('owner'), false);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -260,27 +260,50 @@ export function requestDesignCapture() {
   if (Array.isArray(names) && names.length) postToProxyFrames("ds:capture", { names });
 }
 
+const BRIDGE_WARN_MS = 3500;
+// Cold dev-server compiles can take 30s+; reloading earlier would cancel the build in flight.
+const BRIDGE_LOAD_SAFETY_MS = 30000;
+
+function onBridgeTimeout() {
+  if (state.bridgeReadyReceived || !state.config.proxyRunning) return;
+  let rawOrigin = "";
+  try { rawOrigin = new URL(state.config.proxyUrl).origin; } catch {}
+  if (!state.proxyFallbackTried && rawOrigin && state.proxyOrigin !== rawOrigin) {
+    state.proxyFallbackTried = true;
+    state.proxyOrigin = rawOrigin;
+    state.proxyOriginWarn = true;
+    hooks.updateModeChrome?.();
+    loadActiveProxyFrames();
+    return;
+  }
+  const warn = $("ov-bridge-warn");
+  warn.classList.remove("ov-hidden");
+  if (state.proxyOriginWarn) warn.title = t("header.bridgeWarnFallback");
+}
+
+function armBridgeWarn(ms) {
+  clearTimeout(state.bridgeWarnTimer);
+  state.bridgeWarnTimer = setTimeout(onBridgeTimeout, ms);
+}
+
+// Called right before the main preview frame navigates: the short bridge timer only starts once that
+// document has finished loading; until then just a long hang-safety timer runs.
 export function resetBridgeReadyTimer() {
   clearTimeout(state.bridgeWarnTimer);
   state.bridgeReadyReceived = false;
   $("ov-bridge-warn").classList.add("ov-hidden");
   if (!state.config.proxyRunning) return;
-  state.bridgeWarnTimer = setTimeout(() => {
-    if (state.bridgeReadyReceived || !state.config.proxyRunning) return;
-    let rawOrigin = "";
-    try { rawOrigin = new URL(state.config.proxyUrl).origin; } catch {}
-    if (!state.proxyFallbackTried && rawOrigin && state.proxyOrigin !== rawOrigin) {
-      state.proxyFallbackTried = true;
-      state.proxyOrigin = rawOrigin;
-      state.proxyOriginWarn = true;
-      hooks.updateModeChrome?.();
-      loadActiveProxyFrames();
-      return;
-    }
-    const warn = $("ov-bridge-warn");
-    warn.classList.remove("ov-hidden");
-    if (state.proxyOriginWarn) warn.title = t("header.bridgeWarnFallback");
-  }, 3500);
+  const f1 = $("live-proxy-frame");
+  state.frameLoadedForNav = !f1;
+  if (f1) {
+    // Property assignment (not addEventListener) so repeated navigations replace, never stack, the handler.
+    f1.onload = () => {
+      f1.onload = null;
+      state.frameLoadedForNav = true;
+      if (!state.bridgeReadyReceived && state.config.proxyRunning) armBridgeWarn(BRIDGE_WARN_MS);
+    };
+  }
+  armBridgeWarn(f1 ? BRIDGE_LOAD_SAFETY_MS : BRIDGE_WARN_MS);
 }
 
 export function sanitizeBridgePayload(raw) {

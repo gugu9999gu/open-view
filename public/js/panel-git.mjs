@@ -17,8 +17,9 @@ export function renderGitHeaderBadge() {
   wt.classList.toggle("ov-hidden", !(g.worktreeCount > 1));
   wt.textContent = g.worktreeName || "";
   const dot = $("ov-git-dirty-dot");
-  dot.classList.toggle("ov-hidden", !(g.dirtyCount > 0));
-  dot.title = t("git.dirty", { count: g.dirtyCount || 0 });
+  const isDirtyOrUnknown = Boolean(g.dirtyUnknown || g.dirtyCount === null || g.dirtyCount > 0);
+  dot.classList.toggle("ov-hidden", !isDirtyOrUnknown);
+  dot.title = g.dirtyUnknown || g.dirtyCount === null ? t("git.dirtyUnknown") : t("git.dirty", { count: g.dirtyCount || 0 });
 }
 
 export async function refreshGitWorkspace({ refresh = false } = {}) {
@@ -35,11 +36,12 @@ export async function refreshGitWorkspace({ refresh = false } = {}) {
 function renderCurrent(g) {
   const cur = g.current || {};
   const md = g.managedDev;
-  const dirty = cur.dirtyCount ? t("git.dirty", { count: cur.dirtyCount }) : t("git.clean");
+  const isUnknown = Boolean(cur.dirtyUnknown || cur.dirtyCount === null);
+  const dirty = isUnknown ? t("git.dirtyUnknown") : cur.dirtyCount ? t("git.dirty", { count: cur.dirtyCount }) : t("git.clean");
   $("ov-git-current").innerHTML = `
     <div class="text-sub">${escapeHtml(t("git.current"))}</div>
     <div class="font-mono"><strong>${escapeHtml(cur.detached ? t("git.detached") : cur.branch || "-")}</strong> · ${escapeHtml(cur.shortHead || "-")} · ${escapeHtml(cur.worktreeName || "")}</div>
-    <div class="${cur.dirtyCount ? "text-warning" : "text-muted"}">${escapeHtml(dirty)}</div>
+    <div class="${isUnknown || cur.dirtyCount ? "text-warning" : "text-muted"}">${escapeHtml(dirty)}</div>
     <div class="text-muted font-mono">${escapeHtml(md?.running ? t("git.devManaged", { url: md.targetUrl || "-" }) : t("git.devNone"))}</div>`;
 }
 
