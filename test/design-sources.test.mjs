@@ -298,3 +298,35 @@ test('design-scanner prioritizes src ahead of heavy data dirs and skips backup d
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('live captures without a source location match static components by name (React 19 / Server Components)', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ov-design-name-'));
+  try {
+    await fs.mkdir(path.join(dir, 'src/components/a'), { recursive: true });
+    await fs.mkdir(path.join(dir, 'src/components/b'), { recursive: true });
+    const card = (name) => `export function ${name}({ title }: any) {
+        return <article className="rounded-xl border p-4"><h2>{title}</h2><p>body</p><span>ok</span></article>;
+      }\n`;
+    await fs.writeFile(path.join(dir, 'src/components/PromoCard.tsx'), card('PromoCard'));
+    // The same name in two files, used on no known page: a name alone cannot tell them apart.
+    await fs.writeFile(path.join(dir, 'src/components/a/InfoCard.tsx'), card('InfoCard'));
+    await fs.writeFile(path.join(dir, 'src/components/b/InfoCard.tsx'), card('InfoCard'));
+
+    const block = (symbol) => ({ kind: 'card', name: symbol, symbol, file: null, html: `<article>${symbol}</article>`, tagSeq: ['article', 'h2', 'p'] });
+    const res = await scanDesignSources(dir, [{ route: '/', blocks: [block('PromoCard'), block('InfoCard')] }]);
+
+    assert.ok(res.componentNames.includes('PromoCard'));
+    const promo = res.items.filter((i) => i.symbol === 'PromoCard');
+    assert.equal(promo.length, 1);
+    assert.equal(promo[0].file, 'src/components/PromoCard.tsx');
+    assert.equal(promo[0].liveCaptured, true);
+    assert.match(promo[0].previewHtml, /PromoCard/);
+    assert.deepEqual(promo[0].pages, ['/']);
+
+    const info = res.items.filter((i) => i.symbol === 'InfoCard');
+    assert.equal(info.filter((i) => i.source === 'static' && i.liveCaptured).length, 0);
+    assert.equal(info.filter((i) => i.source !== 'static').length, 1);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

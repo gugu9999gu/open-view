@@ -1,6 +1,28 @@
-# 구현 상태 — 0.5 (디자인 소스 허브 + Unslop Graphite Studio + Zero-Mod Preload DB)
+# 구현 상태 — 0.7.0 (0.9 로드맵 Phase 1~4 통합 완료)
 
 ## 구현된 것
+
+- **Phase 1 — 안정성·보안·모듈화 (`lib/watcher.mjs`, `lib/esm-hooks.mjs`, `public/bridge.js`, `public/styles.css`, `public/js/*.mjs`)**:
+  - `public/index.html`을 `public/styles.css` + ES 모듈 13개(`public/js/*.mjs`, 무의존 4개 언어 `i18n.mjs` 포함) + 독립 `public/bridge.js`로 분리하고 Studio 서버에 엄격한 CSP 헤더와 화이트리스트 정적 경로 서빙(`/`, `/styles.css`, `/js/[a-z0-9-]+.mjs`)을 적용.
+  - `lib/sourcemap.mjs`: `127.0.0.1` ↔ `localhost` ↔ `[::1]` 동일 포트 루프백 동치 허용(외부/타 포트 SSRF 차단), Vite `?t=...`/`.tsx` 경로 및 인라인 Base64 `data:application/json;base64,...`(디코딩 전 크기 상한)·`SourceMap`/`X-SourceMap` 헤더·`/@fs/` 경로 정규화 지원.
+  - `lib/scanner.mjs` & `lib/watcher.mjs`: `scanSingleFileUpdate` 삭제 시 무관한 엣지 소실 버그 수정(`e.source`/`e.target`), 노드 ID·호출자 엣지 재연결 통일, 180ms 디바운스 `fs.watch` 실시간 증분 스캔 및 유휴 2.5초 후 미사용 코드 재동기화.
+  - `lib/preload.mjs` & `lib/esm-hooks.mjs`: `Module.registerHooks`(Node 22.15+) + `Module.register` 폴백 ESM 후킹, `pg` 트랜잭션(`WeakMap<Client, txMeta>`), 콜백 쿼리·`rowCount`·`release()` 미완료 트랜잭션 정리, V8 plain `Promise` 체이닝 보정, Keep-Alive + 12ms 마이크로배치 큐(상한 256, `unref()`, `beforeExit` 플러시), 서버 `globalThis.fetch` 훅, `process.env` 키 관측 Proxy(값 비노출).
+  - `lib/proxy.mjs` & `lib/trace-hub.mjs`: Strict CSP 논스 재사용/합성 논스(`unsafe-inline` 비파괴), WebSocket `upgrade` `Origin` 재작성 및 `ov_session` 쿠키 제거, 동일 출처 `traceId` 중복 로그 병합, `.env.development.local` 우선 로드, 원격 DB 연결 배지(`#remote-db-badge`) 및 쓰기 Replay 인라인 확인 + `409 REMOTE_DB_RACE_GUARD`.
+  - `lib/dev-ports.mjs` & `scripts/launch.mjs`: `.env*` `PORT=` 감지, `cross-env`/`npx`/`pnpm exec`/`yarn run`/`bunx`, `react-router dev`, `remix vite:dev`, `storybook dev`, `ng serve`, `wrangler dev`, `svelte-kit dev`, 모노레포 필터/워크스페이스 포트 이동 지원.
+- **Phase 2 — AI 에이전트 양방향 연동 + 데이터 출처/침묵 폴백 (`lib/mcp-stdio.mjs`, `lib/inspect-cli.mjs`, `lib/provenance.mjs`, `lib/ide-opener.mjs`, `public/js/ai-context.mjs`)**:
+  - 무의존 JSON-RPC 2.0 `stdio` MCP 서버(`scripts/launch.mjs --mcp`) 및 경량 CLI(`scripts/launch.mjs --inspect <topic> [--json]`) — 읽기 전용(`readOnlyHint: true`) 9개 도구, 32KB 상한 및 민감 정보 이중 마스킹, Studio 미실행 시 정적 분석 폴백.
+  - Studio `AI 컨텍스트 복사` (`<= 8KB` 이중 마스킹 마크다운) 및 `POST /api/ide-open` (Option A: 루트·확장자·숨김·심볼릭 링크 검증 후 `vscode://` / `cursor://` 안전 URI 반환, 자식 프로세스 미실행).
+  - `DataProvenance` 판정기(`GET /api/provenance`): `STATIC 후보`(`fallback-catch-candidate`, `sample-candidate`, `mock-library-import`)와 `OBSERVED 관측`(`server-masked-error`: DB `ROLLBACK`/에러 후 2xx 응답, `msw-mock-intercepted`) 분리 표기 및 오탐 방지 규칙·고정 안내 문구 적용.
+- **Phase 3 — 6종 DB/ORM 어댑터 + 쿼리 진단 + 단조 Waterfall (`lib/db-adapters.mjs`, `lib/query-diagnostics.mjs`, `public/js/waterfall.mjs`)**:
+  - `Prisma`(v5/v6 Proxy), `mysql2`(콜백·Promise·`LOCK IN SHARE MODE`), `better-sqlite3` & `node:sqlite`(`DatabaseSync`), `ioredis` & `redis` v4(`HIT`/`MISS`, `AUTH`/값 제외), `mongodb`/`mongoose`(필터 키 구조만), `@neondatabase/serverless`(HTTP/WS) 계측 — 바인드 값 비노출(`normalizeSqlShape` + 인메모리 `hashBindParams`).
+  - `traceId` 단위 자동 쿼리 진단: `n-plus-one`(동일 형태 5회 이상 + 서로 다른 파라미터 3종 이상), `duplicate-query`(동일 형태·파라미터 2회 이상, 중간 쓰기/잠금 시 제외), `slow-query`(로컬 150ms / 원격 400ms, `FOR UPDATE` 잠금 대기 제외).
+  - `interactionId` 이벤트 루프 턴 스코프 + `serverOffsetMs` 기반 단조 시간축 Waterfall (`GET /api/waterfall`, `public/js/waterfall.mjs`).
+- **Phase 4 — 멀티 프레임워크 + Chaos + WS/SSE + SQLite 세션 Diff + React/Env 진단 (`lib/route-adapters.mjs`, `lib/chaos.mjs`, `lib/trace-store.mjs`, `public/js/panel-sessions.mjs`)**:
+  - Next.js Server Actions(`'use server'` 모듈/인라인 + `<form action>`/`useActionState` `invokes-action` 엣지 + `Next-Action` 매니페스트 매핑), React Router v7/Remix, TanStack Router, Express/Fastify/Hono(1단계 마운트 포함), Vue/Svelte/Astro 호버 소스 매핑 및 `.vue`/`.svelte`/`.astro` 소스 열람.
+  - 메모리 전용 Chaos 주입(`GET/POST/DELETE /api/chaos`, 최대 10분 TTL·횟수 상한·정적 경로 예외·`#chaos-active-banner`·`[CHAOS 주입]` 배지).
+  - 비버퍼링 SSE(`text/event-stream`) 실시간 프레임 탭 및 브라우저 `WebSocket` 텍스트 프레임 캡처(HMR 제외, 분당 60프레임 상한, 이중 마스킹).
+  - Opt-in `node:sqlite` 세션 저장 및 전/후 Diff(`GET/POST/DELETE /api/sessions`, `GET /api/sessions/diff`, `<project>/.open-view/traces.sqlite` + 자동 `.gitignore`, 원문 바디 미저장).
+  - 고정/호버 요소 한정 React Fiber Props/Hooks 마스킹 검사·과도한 리렌더 경고(`15회/초`), 환경변수 보안·누락 진단(`public-secret-exposure` 공개 키 예외 목록 포함, `server-env-in-client`, `missing-required-env`).
 
 - **디자인 소스 허브 (`lib/design-scanner.mjs`, `lib/trace-hub.mjs`, `lib/proxy.mjs`, `GET /api/design-sources`, `POST /api/design-snapshots`)**:
   - `src`/`app`/`pages`/`components`/`styles` 우선 스캔과 백업 디렉터리(`*.bak*` 등) 자동 제외, `CSS Module` · `Global CSS` · `Tailwind` · `Inline` · CSS 변수(`:root`) 정적 추출 및 프록시 페이지의 실시간 계산 스타일 포함 안전 HTML 스냅샷(`iframe sandbox="" srcdoc` 렌더링, `<script>`/`on*`/`javascript:`/PII·입력값 마스킹) 병합.
@@ -32,14 +54,16 @@
   - 브리지 `postMessage` 스키마 검증(`sanitizeBridgePayload` + `e.source` 프레임 검사 + `escapeHtml`), 수동 파일 고정 해제(`#unlock-file-btn`), SSE `hello` 재연결 재동기화 및 401 만료 안내, 대형 파일 부분 표시/전체 보기 토글, 실행 경로 요약·블루프린트 실행 재생(`bp-replay-btn`)·미사용 코드 탭·언어 탭 제공.
   - 좌/우 분할(`#split-resizer`) 및 뷰어·작업공간·소스·블루프린트 높이/너비 자유 조절(`#workspace-height-resizer`, `#vp-stage-height-resizer`, `#source-height-resizer`, `#bp-height-resizer`, Fill 모드 포함 E/S/SE 뷰포트 핸들), 프리셋(`채우기`, `모바일 390`, `태블릿 820`, `노트북 1366`, `PC 1920`, `나란히 (모바일+PC)`).
   - `#snap=` 북마크 URL 검증 복원 + 본문 제외 마스킹 JSON 스냅샷 내보내기, `Replay` 컨트롤 바, `LIVE PROXY` / `STATIC AST` / `LIVE SERVER` 구분 유지.
+  - 4개 표시 언어 전환(`한국어 (ko)`, `English (en)`, `日本語 (ja)`, `中文 (zh)`): 상단 언어 선택기(`#ov-locale-select`)와 설정 팝오버(`.ui-locale-btn`)로 새로고침 없이 전 패널을 즉시 재렌더링하며 `localStorage` (`ov_ui_locale_v1`)와 `#snap=` `lang`에 저장.
 
 ## 아직 구현하지 않은 것
 
-Three.js/WebGL/게임엔진 3D 장면 추적, 순수 ESM `import` 그래프만 사용하는 별도 번들러용 `module.registerHooks` 계측, 다중 프로젝트 동시 워크스페이스, 운영 배포.
+Three.js/WebGL/게임엔진 3D 장면 추적, 다중 프로젝트 동시 워크스페이스, 운영 배포.
 
 ## 검증 범위
 
-- `npm test` (`test/exec-path.test.mjs`, `test/launch.test.mjs`, `test/next-stage.test.mjs`, `test/scanner.test.mjs`, `test/server-proxy.test.mjs`, `test/trust-fixes.test.mjs`, `test/unused.test.mjs`, `test/fable-audit-fixes.test.mjs`, `test/design-sources.test.mjs`): 전체 **35건 통과** (`0` 실패). 보안·마스킹, 레이스 정탐/철회, 디자인 소스 허브(Tailwind/CSS Module/Global CSS/Inline 출처, 공통 컨테이너·래퍼·변수 차이 오탐 방지, XSS/PII 스냅샷 정화, 우선 디렉터리 스캔 및 백업 디렉터리 제외) 회귀 테스트 포함.
+- `npm test` (전체 테스트 파일 14개, **78건 통과 / 0 실패**): 기존 56건 회귀 테스트 + 신규 5개 스위트(`test/phase1-fixes.test.mjs`, `test/mcp-and-provenance.test.mjs`, `test/db-adapters-waterfall.test.mjs`, `test/frameworks-chaos-sqlite.test.mjs`, `test/i18n.test.mjs`) 통과.
+- 퍼블릭 릴리스 정합성 검증: `scripts/export-public-release.mjs --dry-run`으로 `PUBLIC_ALLOWLIST` 복사본에서 `PRIVACY_PATTERNS` 위반 0건, 구문 검사(`node --check`) 통과, 격리 `npm ci` + `npm test` 78/78 통과.
 - Next.js + Supabase/Firebase 및 Next.js + PostgreSQL/Drizzle 기반 웹 앱(대상 앱 수정 없음) 대상 라이브 검증: 실시간 트레이스·DB 쿼리/트랜잭션(`COMMIT`, `FOR UPDATE`, 원격 `READ`/`WRITE`)·런타임 이슈·Next.js Dev Overlay 배지 포착, 환경변수 마스킹 및 비밀값 노출 0건, 디자인 소스 분류(공통 컴포넌트·래퍼 보호 vs 개별 중복 탐지) 정상 동작을 확인했다.
 - 실제 Next.js 서비스 앱(대상 앱 수정 없음)을 Open View로 띄운 브라우저 확인: 로그인·호버 소스 매칭·입력(`INPUT`/`CHANGE`) 상태 추적·Replay 실행과 실시간 DB 트랜잭션 스윔레인 포착을 확인했다.
 - 신뢰성 대조 테스트 (2026-12-01): 일회용 Postgres 18(모든 문장 로그) + Next.js 15·Drizzle·postgres.js 대상 앱을 Open View로 띄워, Postgres가 실제로 실행한 기록과 Open View 표시를 비교했다. SQL 문장·순서, 트랜잭션 결과(커밋·롤백), `FOR UPDATE` 잠금 대기, 동시 요청 20건의 요청별 귀속, 커밋 후 쿼리, 전체 문장 수(70=70)가 일치했다. 프록시 투명성(3MB 다운로드·2MB 업로드 바이트 동일, Set-Cookie, SSE 비버퍼링, 리다이렉트), 비밀값 비노출, 실제 마우스 호버·입력·체크박스 상태 기록도 정답과 일치했다. 이 과정에서 고친 결함은 리다이렉트 이탈(`localhost` 별칭), 토큰 불일치 시 DB 기록 무음 누락, 목록·표 요소 줄 번호 누락, 경로 이벤트 이름 표시(`<undefined>`)다. 대조 스크립트는 로컬 경로에 의존해 저장소에 넣지 않았다.

@@ -269,17 +269,20 @@ test('bridge script compiles cleanly and standalone /__open_view__/events enforc
   }
 });
 
-test('public/index.html single script compiles cleanly and keeps design & trust elements', async () => {
+test('public/index.html modular UI compiles cleanly without external CDNs and keeps design & trust elements', async () => {
   const html = await fs.readFile(path.resolve('public/index.html'), 'utf8');
-  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-  assert.equal(scripts.length, 1);
-  assert.equal(scripts[0][1].trim(), '');
-  new vm.Script(scripts[0][2], { filename: 'public/index.html' });
+  const css = await fs.readFile(path.resolve('public/styles.css'), 'utf8');
+  const bridge = await fs.readFile(path.resolve('public/bridge.js'), 'utf8');
+  new vm.Script(bridge, { filename: 'public/bridge.js' });
 
-  assert.equal(/<script[^>]+src=/i.test(html), false);
-  assert.equal(/<link[^>]+href=/i.test(html), false);
+  // Only local /js/app.mjs script and local /styles.css stylesheet; zero external CDN references
+  assert.equal(/<(?:script|link)[^>]+(?:src|href)=["'](?:https?:)?\/\//i.test(html), false);
+  assert.equal(/@import\s+url\(["']?(?:https?:)?\/\//i.test(css), false);
+  assert.ok(html.includes('<script type="module" src="/js/app.mjs"></script>'));
+  assert.ok(html.includes('<link rel="stylesheet" href="/styles.css" />'));
   assert.equal(/\bDEMO\b/i.test(html), false);
   assert.ok(html.includes('id="runtime-issue-banner"'));
   assert.ok(html.includes('id="coverage-trunc-warn"'));
+  assert.ok(html.includes('id="remote-db-badge"'));
   assert.ok(html.includes('id="db-remote-list"'));
 });

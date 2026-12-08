@@ -345,12 +345,15 @@ export async function POST(req) {
 
 test('B-01 + B-02 + B-03 + B-12: Studio HTML safety checks and helpers', async () => {
   const html = await fs.readFile(path.resolve('public/index.html'), 'utf8');
-  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-  assert.equal(scripts.length, 1);
-  new vm.Script(scripts[0][2], { filename: 'public/index.html' });
+  const jsFiles = (await fs.readdir(path.resolve('public/js'))).filter((f) => f.endsWith('.mjs'));
+  assert.ok(jsFiles.length >= 6, 'modular ES scripts exist');
+  const allJs = (
+    await Promise.all(jsFiles.map((f) => fs.readFile(path.resolve('public/js', f), 'utf8')))
+  ).join('\n');
 
   assert.ok(html.includes('id="unlock-file-btn"'));
-  assert.ok(html.includes('function sanitizeBridgePayload('));
-  assert.ok(html.includes('runtime-issue-resolved'));
-  assert.ok(html.includes('.replace(/\'/g, "&#39;")'));
+  assert.ok(html.includes('src="/js/app.mjs"'));
+  assert.ok(allJs.includes('function sanitizeBridgePayload('));
+  assert.ok(allJs.includes('runtime-issue-resolved'));
+  assert.ok(allJs.includes('.replace(/\'/g, "&#39;")'));
 });

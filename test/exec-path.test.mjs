@@ -5,14 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { scanProject } from '../lib/scanner.mjs';
+import { setExecPathContext, buildExecPath, elementsForNode } from '../public/js/exec-path.mjs';
 
-// The Studio is one self-contained HTML file; load its pure exec-path block the same way the page runs it.
 async function loadExecPath(state) {
-  const html = await fs.readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-  const block = html.slice(html.indexOf('// ov:exec-path:start'), html.indexOf('// ov:exec-path:end'));
-  assert.ok(block.length > 100, 'exec-path block markers missing');
   const routeOf = (p) => state.graph.nodes.find((n) => n.kind === 'route' && n.label === p) || null;
-  return new Function('state', 'matchRouteNode', `${block}\nreturn { buildExecPath, elementsForNode };`)(state, routeOf);
+  setExecPathContext(state, routeOf);
+  return { buildExecPath, elementsForNode };
 }
 
 const files = {

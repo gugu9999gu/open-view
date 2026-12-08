@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const html = readFileSync(join(root, 'public/index.html'), 'utf8');
-const proxy = readFileSync(join(root, 'lib/proxy.mjs'), 'utf8');
+const rawHtml = readFileSync(join(root, 'public/index.html'), 'utf8');
+const rawCss = readFileSync(join(root, 'public/styles.css'), 'utf8');
+const rawUiJs = readdirSync(join(root, 'public/js'))
+  .filter((f) => f.endsWith('.mjs'))
+  .sort()
+  .map((f) => readFileSync(join(root, 'public/js', f), 'utf8'))
+  .join('\n');
+const html = rawHtml + '\n' + rawCss + '\n' + rawUiJs;
+const proxy = readFileSync(join(root, 'lib/proxy.mjs'), 'utf8') + '\n' + readFileSync(join(root, 'public/bridge.js'), 'utf8');
 
 function extractFn(src, name) {
   const start = src.indexOf('function ' + name + '(');
@@ -32,7 +39,7 @@ function loadConfigBlock(state, hostname) {
   const iso = html.match(/const isLoopbackHost = [^\n]+/);
   assert.ok(iso, 'isLoopbackHost');
   const src = iso[0] + '\n' + extractFn(html, 'alignedProxyUrl') + '\n' + extractFn(html, 'isAllowedProxyOrigin') + '\n' + extractFn(html, 'applyConfig');
-  return new Function('state', 'location', src + '\nreturn { alignedProxyUrl, isAllowedProxyOrigin, applyConfig };')(state, { hostname });
+  return new Function('state', 'location', '$', src + '\nreturn { alignedProxyUrl, isAllowedProxyOrigin, applyConfig };')(state, { hostname }, () => null);
 }
 
 const FK = 'app/page.tsx';
@@ -177,7 +184,7 @@ test('guards: ref inspector, ref chip, hover loop invariant', () => {
     assert.ok(!src.includes('syncPageHighlight'), name + ' must not sync to preview');
     assert.ok(!src.includes('sendBridgeControl'), name + ' must not message preview');
   }
-  assert.ok(html.includes('updateBpDomHover(payload, meta, type === "pin-hover")'));
+  assert.ok(html.includes('hooks.updateBpDomHover?.(payload, meta, type === "pin-hover")') || html.includes('updateBpDomHover(payload, meta, type === "pin-hover")'));
 });
 
 test('proxy: buildPayload className and findSyncTargets class stage', () => {
@@ -220,7 +227,7 @@ test('a) alignedProxyUrl bidirectional + isAllowedProxyOrigin blocking', () => {
 
 test('b) P1 regression: raw fallback kept on same config; same-origin nonce change reloads both active frames', () => {
   const state = { config: {}, proxyOrigin: '', proxyFallbackTried: false, proxyOriginWarn: false, frameOrigins: new WeakMap(), currentRoute: '/dashboard', secondaryRoute: '/settings', vpPreset: 'dual' };
-  const frames = { 'live-proxy-frame': { src: '' }, 'live-proxy-frame-2': { src: '' } };
+  const frames = { 'live-proxy-frame': { src: '' }, 'live-proxy-frame-2': { src: '' }, 'ov-target-input': { value: '' }, 'quick-target-input': { value: '' } };
   let resets = 0;
   const iso = html.match(/const isLoopbackHost = [^\n]+/);
   assert.ok(iso, 'isLoopbackHost');
@@ -228,9 +235,12 @@ test('b) P1 regression: raw fallback kept on same config; same-origin nonce chan
   const m = new Function('state', 'location', '$', 'resetBridgeReadyTimer', src + '\nreturn { applyConfig, proxyFrameUrl, loadActiveProxyFrames };')(
     state, { hostname: 'localhost' }, (id) => frames[id], () => { resets++; });
   const f1 = frames['live-proxy-frame'], f2 = frames['live-proxy-frame-2'];
-  const cfg = { proxyRunning: true, proxyUrl: 'http://127.0.0.1:4000', bridgeNonce: 'n1' };
+  const cfg = { proxyRunning: true, proxyUrl: 'http://127.0.0.1:4000', bridgeNonce: 'n1', targetUrl: 'http://127.0.0.1:3001', projectDevUrl: 'http://127.0.0.1:3000' };
   // 초기 연결
   assert.equal(m.applyConfig({ ...cfg }), true);
+  // 개발서버 입력칸은 실제 연결된 개발서버를 보여 준다 (프로젝트 기본 포트보다 우선).
+  assert.equal(frames['ov-target-input'].value, 'http://127.0.0.1:3001');
+  assert.equal(frames['quick-target-input'].value, 'http://127.0.0.1:3001');
   assert.equal(state.proxyOrigin, 'http://localhost:4000');
   m.loadActiveProxyFrames();
   assert.equal(f1.src, 'http://localhost:4000/dashboard');
@@ -257,7 +267,7 @@ test('b) P1 regression: raw fallback kept on same config; same-origin nonce chan
   const accept = (msg) => Boolean(msg && msg.nonce) && msg.nonce === state.config.bridgeNonce;
   assert.equal(accept({ nonce: 'n1' }), false);
   assert.equal(accept({ nonce: 'n2' }), true);
-  assert.ok(html.includes('if (connChanged || !frame.src || frame.src === "about:blank") loadActiveProxyFrames('));
+  assert.ok(html.includes('if (connChanged || !frame.src || frame.src === "about:blank") hooks.loadActiveProxyFrames?.(') || html.includes('if (connChanged || !frame.src || frame.src === "about:blank") loadActiveProxyFrames('));
   assert.ok(html.includes('if (connChanged ||'));
   assert.ok(!html.includes('connChanged && state.proxyOrigin !== prevProxyOrigin'));
   // 브리지 타임아웃 → raw 폴백 후 동일 config 재조회 시 유지
@@ -361,9 +371,9 @@ test('c2) updateBpDomHover throttle trailing, pin immediate, cancel', () => {
 
 test('c3) unpin/Esc clear DOM highlight; setTab cancels timer', () => {
   const un = extractFn(html, 'unpinHoverToast');
-  assert.ok(un.includes('setBpHoveredDom(null)'));
-  assert.ok(un.includes('clearBpForcedTimer()'));
-  assert.equal(html.split('else if (state.bpHoveredDomId) setBpHoveredDom(null);').length - 1, 2);
+  assert.ok(un.includes('setBpHoveredDom(null)') || un.includes('hooks.setBpHoveredDom?.(null)'));
+  assert.ok(un.includes('clearBpForcedTimer()') || un.includes('hooks.clearBpForcedTimer?.()'));
+  assert.equal(html.split('else if (state.bpHoveredDomId) setBpHoveredDom(null);').length + html.split('else if (state.bpHoveredDomId) hooks.setBpHoveredDom?.(null);').length - 2, 2);
   assert.ok(extractFn(html, 'setTab').includes('if (tab !== "flowmap") clearBpForcedTimer();'));
   assert.ok(extractFn(html, 'setBpHoveredDom').includes('if (!next) clearBpForcedTimer();'));
 });

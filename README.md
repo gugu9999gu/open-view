@@ -71,7 +71,7 @@ npm run dev
 
 | 쓰는 도구 | 하는 일 |
 |---|---|
-| Claude Code | `/open-view` 입력. 새 세션에서는 입력창 위 `Open View` 띠의 `Start Studio`를 눌러도 됩니다. |
+| Claude Code | `/open-view` 입력. 새 세션에서는 입력창 위 `Open View` 띠의 `Start Studio`(Studio만)와 `Start dev server`(개발서버만)를 따로 눌러도 됩니다. |
 | Codex | "Open View Studio를 이 프로젝트로 실행해줘"라고 요청 |
 | 플러그인 없이 | `node <open-view 폴더>/scripts/launch.mjs` 실행 |
 
@@ -103,7 +103,7 @@ Live dev server: http://127.0.0.1:3000 (proxied at http://127.0.0.1:52811)
 
 ## 선택: DB 트랜잭션까지 보기
 
-Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰는 앱이라면, 앱 코드를 고치지 않고도 요청마다 실행된 쿼리·트랜잭션·잠금을 볼 수 있습니다.
+Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰는 앱이라면(Prisma·mysql2·SQLite·Redis·MongoDB·Neon도 같은 방법), 앱 코드를 고치지 않고도 요청마다 실행된 쿼리·트랜잭션·잠금을 볼 수 있습니다.
 
 1. 3단계로 Studio를 먼저 엽니다. 안내 끝에 나오는 세 값(`NODE_OPTIONS`, `OPEN_VIEW_INGEST_URL`, `OPEN_VIEW_TOKEN`)을 그대로 복사합니다.
 2. 켜 둔 개발서버를 끄고, 그 세 값을 넣어 다시 켭니다.
@@ -150,11 +150,15 @@ Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰�
 | 옵션 | 뜻 |
 |---|---|
 | `--target http://127.0.0.1:<포트>` | 연결할 개발서버를 직접 지정 |
-| `--stop` | 이 프로젝트의 Studio 끄기 |
+| `--no-dev` | Studio만 켜기 (개발서버는 켜지 않음) |
+| `--dev-only` | 개발서버만 켜기 (Studio가 켜져 있으면 거기에 연결) |
+| `--stop` | 이 프로젝트의 Studio와 Open View가 켠 개발서버 끄기 |
 | `--status` | 켜져 있는지 확인만 하기 |
 | `--port <번호>` | Studio 포트 (기본 4317, 쓰는 중이면 다음 빈 포트) |
 | `--project <폴더>` | 현재 폴더가 아닌 다른 프로젝트 열기 |
 | `--json` | 결과를 JSON 한 줄로 출력 |
+| `--mcp` | 읽기 전용 MCP 서버(stdio)로 실행. AI 에이전트가 상태·런타임 오류·트레이스·DB 트랜잭션·Race·출처 의심·미사용 코드·디자인 중복을 마스킹된 형태로 조회 |
+| `--inspect <주제> [--json]` | MCP 없이 터미널에서 한 번 조회. 주제: `status`, `issues`, `pinned`, `traces`, `db`, `race`, `provenance`, `unused`, `design` (Studio가 꺼져 있으면 정적 분석 결과) |
 
 개발서버 포트는 `.claude/launch.json` → `package.json`의 `dev`/`start` 스크립트(`-p`, `--port`) → 프레임워크 기본 포트(Next.js 3000, Vite 5173 등) 순서로, **실제로 열려 있는 포트만** 찾습니다. 같은 프로젝트에서 다시 실행하면 이미 켜진 Studio를 그대로 씁니다.
 
@@ -170,7 +174,20 @@ Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰�
 - **미사용 코드**: 어디에서도 호출·참조·import되지 않는 함수·컴포넌트·클래스·파일을 찾습니다(코드를 실행하지 않는 정적 분석).
 - **언어 구성**: 프로젝트의 언어별 비율(%)과 각 언어에 대한 Open View 지원 수준을 보여 줍니다.
 
-`public/index.html`은 외부 리소스 없는 순수 CSS/단일 스크립트 UI입니다.
+### 0.7.0에서 추가된 것
+
+- **AI 에이전트 연동**: `--mcp`(읽기 전용 MCP 서버)와 `--inspect`(터미널 조회), Studio의 `AI 컨텍스트 복사`(현재 요소·실행 경로·런타임 오류·DB 트랜잭션을 마스킹한 마크다운, 최대 8KB).
+- **IDE에서 열기 ↗**: 보고 있는 파일·줄을 VS Code / Cursor로 엽니다. 프로젝트 밖·숨김 파일·심볼릭 링크는 거부하고, 에디터 URI만 돌려줄 뿐 프로세스를 직접 실행하지 않습니다.
+- **출처 의심 · 침묵 폴백 탐지**: 실행 로그 `출처 의심` 필터에서 catch 폴백·샘플/목 데이터 후보(정적)와 DB `ROLLBACK`/오류 뒤 2xx 응답·MSW 가로채기(관측)를 구분해 보여 줍니다.
+- **DB/ORM 어댑터 6종 + 쿼리 진단**: PostgreSQL 외에 Prisma, mysql2, SQLite(`better-sqlite3`·`node:sqlite`), Redis(`ioredis`·`redis`), MongoDB/mongoose, Neon serverless를 앱 수정 없이 기록합니다(바인드 값 비노출). 요청마다 N+1·중복 쿼리·Slow 쿼리를 자동 진단하고, 클릭 한 번의 흐름을 Waterfall 시간축으로 보여 줍니다.
+- **오류·지연 주입(Chaos)**: 상단 `오류·지연 주입`에서 경로·메서드별 지연, HTTP 500/503/429/401, 연결 강제 종료를 메모리 전용 규칙(최대 10분, 횟수 상한)으로 넣습니다. 활성 중에는 상단 배너가 뜨고, 배너를 누르면 전부 해제됩니다.
+- **스트림 (SSE/WS)**: 실행 로그 `스트림 (SSE/WS)` 필터에서 SSE 이벤트와 WebSocket 텍스트 프레임을 실시간으로 봅니다(HMR 제외, 마스킹).
+- **세션 저장 · 전/후 Diff (선택)**: `스냅샷` 팝오버에서 직접 저장할 때만 `<프로젝트>/.open-view/traces.sqlite`를 만들고(자동 `.gitignore`, 원문 바디 미저장), 저장한 기준점과 현재 상태의 라우트별 SQL 수·소요 시간·이슈 변화를 비교합니다.
+- **환경변수 보안 진단**: 브라우저로 노출되는 비밀 키, 클라이언트 코드의 서버 전용 변수 사용, 필수 변수 누락을 경고합니다.
+- **프레임워크 확장**: Next.js Server Actions, React Router v7/Remix, TanStack Router, Express/Fastify/Hono 라우트, Vue·Svelte·Astro 호버 소스 매핑.
+- **표시 언어 전환 (한국어 · English · 日本語 · 中文)**: 상단 언어 선택기와 설정 팝오버에서 새로고침 없이 즉시 전환하며 `localStorage`와 `#snap=` 북마크 URL에 저장됩니다.
+
+`public/index.html`은 외부 리소스 없는 순수 CSS(`public/styles.css`)와 ES 모듈(`public/js/*.mjs`) UI입니다.
 
 ## 지원 언어·스택
 
@@ -178,8 +195,9 @@ Node 서버에서 `postgres`(postgres.js·Drizzle)나 `pg`로 PostgreSQL을 쓰�
 |---|---|---|
 | TypeScript · JavaScript (JSX/TSX) — React, Next.js App/Pages Router, Vite(React), Node.js 서버 | 전체 지원 | 호버 소스 줄, 핸들러·상태·API·서버 경로, 미사용 코드 |
 | PostgreSQL — postgres.js, pg, Drizzle | 전체 지원 | 대상 앱 수정 없이 요청별 쿼리·트랜잭션·잠금 |
+| Prisma · mysql2 · SQLite · Redis · MongoDB/mongoose · Neon | 지원 | 대상 앱 수정 없이 요청별 쿼리(값 비노출)·N+1/중복/Slow 진단 |
 | HTML · CSS · SCSS | 화면 표시 | 프록시된 화면 위 요소 호버·위치 |
-| Vue · Svelte · Astro | 프록시 수준 | 화면·요청·콘솔 (템플릿 소스 줄 매핑은 아직 없음) |
+| Vue · Svelte · Astro | 부분 지원 | 화면·요청·콘솔, 호버 소스 매핑과 `.vue`/`.svelte`/`.astro` 소스 열람 |
 | Python · Go · Ruby · PHP · Java · C# 웹 서버 | 프록시 수준 | 화면·요청·콘솔. 서버·DB 기록은 `/api/ingest`로 직접 보내면 표시 |
 | 모바일 네이티브 · 게임 엔진 · 비HTTP 앱 | 미지원 | 웹 개발서버용 도구 |
 
@@ -209,7 +227,7 @@ npm test
 
 로컬 전용입니다. 외부 공개·운영 DB 편집·자동 배포는 지원하지 않습니다. 비-루프백 프록시 타겟(SSRF), 경로 탈출(`..`), 숨김 파일(`.env*`), 심볼릭 링크는 차단·제외됩니다. 원격 응답·fixture·cache·내용 진위는 `LIVE` / `STATIC`으로 분리 표시합니다.
 
-Studio에서의 클릭·입력은 대상 앱에 그대로 전달됩니다. 대상 개발서버가 운영 DB에 연결돼 있으면 화면 조작이 운영 데이터에 기록되므로, 쓰기가 일어나는 테스트는 분리된 로컬 DB에서 하세요.
+Studio에서의 클릭·입력은 대상 앱과 그 DB에 그대로 반영됩니다. 운영 DB에 연결된 개발서버라면 운영 데이터가 바뀌며, 그 반영 결과를 Studio에서 바로 확인할 수 있습니다.
 ## 라이선스
 
 [MIT](LICENSE)

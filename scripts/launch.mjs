@@ -1,7 +1,10 @@
 #!/usr/bin/env node
-// Start (or reuse) an Open View Studio for a project and print its URL.
+// Start (or reuse) an Open View Studio for a project and print its URLs.
+// When the project's dev server is not running, Open View starts it: the app moves to the next free port and the
+// proxy takes the app's own port, so OAuth redirect URLs registered for that port keep working.
 // Used by the Claude Code / Codex plugin; also runnable by hand:
-//   node scripts/launch.mjs [--project <dir>] [--target http://127.0.0.1:3001] [--proxy-port 3000] [--port 4317] [--stop] [--json]
+//   node scripts/launch.mjs [--project <dir>] [--target http://127.0.0.1:3001] [--proxy-port 3000] [--port 4317] [--no-dev] [--dev-only] [--stop] [--status] [--json]
+// --no-dev starts only the Studio; --dev-only starts only the dev server (attached to the Studio when one is running).
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -9,6 +12,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { candidatePorts } from '../lib/dev-ports.mjs';
+import { startMcpStdioServer } from '../lib/mcp-stdio.mjs';
+import { runInspectCli } from '../lib/inspect-cli.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -16,21 +22,44 @@ const opt = (key) => { const i = args.indexOf(key); return i < 0 ? null : args[i
 const project = fs.realpathSync(path.resolve(opt('--project') || process.cwd()));
 const stateDir = path.join(os.tmpdir(), 'open-view');
 const stateFile = path.join(stateDir, `${crypto.createHash('sha1').update(project.toLowerCase()).digest('hex').slice(0, 16)}.json`);
+const logFile = stateFile.replace(/\.json$/, '.log');
+const devLogFile = stateFile.replace(/\.json$/, '.dev.log');
+const preloadUrl = pathToFileURL(path.join(root, 'lib', 'preload.mjs')).href;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The Studio and the proxied app share one host so the app's cookies reach the preview; localhost is what OAuth consoles usually list.
+const asLocalhost = (u) => (u ? u.replace('://127.0.0.1:', '://localhost:') : u);
+const portOf = (u) => { try { return Number(new URL(u).port) || null; } catch { return null; } };
 
 const say = (o) => {
   if (args.includes('--json')) { console.log(JSON.stringify(o)); return; }
   if (o.error) { console.error(`Open View: ${o.error}`); return; }
-  if (o.stopped !== undefined) { console.log(o.stopped ? 'Open View stopped.' : 'No Open View was running for this project.'); return; }
+  if (o.stopped !== undefined) {
+    console.log(o.stopped ? `Open View stopped${o.devStopped ? ', with the dev server it started' : ''}.`
+      : o.devStopped ? 'Stopped the dev server Open View started.' : 'No Open View was running for this project.');
+    return;
+  }
+  if (o.devOnly) {
+    console.log(`Dev server ${o.reused ? '(already running)' : 'started'}: ${o.target}${o.devLog ? ` (log: ${o.devLog})` : ''}`);
+    return;
+  }
   console.log(`Open View Studio ${o.reused ? '(already running)' : 'started'}: ${o.url}`);
   console.log(`Project: ${o.project}`);
-  console.log(o.target ? `Live dev server: ${o.target} (proxied at ${o.proxyUrl})` : 'No dev server detected: static analysis only. Start your dev server, then run again or pass --target http://127.0.0.1:<port>.');
-  if (o.target && o.proxyUrl) {
-    console.log('  Tip: Google/Kakao OAuth redirect_uri mismatch? Start app on :3001 and pass --proxy-port 3000.');
+  if (o.target) {
+    console.log(`App through Open View (proxy): ${o.proxyUrl}`);
+    console.log(`Dev server: ${o.target}${o.devPid ? ` (started by Open View; log: ${o.devLog})` : ''}`);
+    if (o.authUrl) console.log(`AUTH_URL / NEXTAUTH_URL for this dev server: ${o.authUrl} (OAuth returns to the proxy)`);
+    if (o.oauthHint) console.log(o.oauthHint);
+  } else {
+    console.log('No dev server found or started: static analysis only. Start your dev server and run again, or pass --target http://127.0.0.1:<port>.');
   }
-  console.log('DB tracing (optional): start your dev server with these environment variables:');
-  console.log(`  NODE_OPTIONS=--import ${o.preload}`);
-  console.log(`  OPEN_VIEW_INGEST_URL=${o.ingestUrl}`);
-  console.log(`  OPEN_VIEW_TOKEN=${o.token}`);
+  if (o.devPid && !o.devAlone) {
+    console.log('DB tracing: on (Open View started the dev server with its preload).');
+  } else {
+    console.log('DB tracing (optional): start your dev server with these environment variables:');
+    console.log(`  NODE_OPTIONS=--import ${o.preload}`);
+    console.log(`  OPEN_VIEW_INGEST_URL=${o.ingestUrl}`);
+    console.log(`  OPEN_VIEW_TOKEN=${o.token}`);
+  }
 };
 
 const alive = (pid) => {
@@ -57,24 +86,25 @@ const ensurePrivateStateDir = () => {
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   }
 };
+const openLog = (file) => {
+  if (!isSafeStatePath(file)) throw new Error('Refusing symlinked log file path.');
+  return fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC, 0o600);
+};
+const tail = (file, n = 12) => {
+  try { return fs.readFileSync(file, 'utf8').trim().split('\n').slice(-n).join('\n'); } catch { return ''; }
+};
 const readState = () => {
   try {
     if (!isSafeStatePath(stateFile)) return null;
     const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.pid) || !Number.isInteger(raw.port)) return null;
-    if (raw.url && !/^http:\/\/127\.0\.0\.1:\d+\/#token=[0-9a-f]+$/i.test(raw.url)) return null;
+    if (!raw || typeof raw !== 'object') return null;
+    // A Studio's state, or one for a dev server started alone (no Studio pid yet).
+    if (!(Number.isInteger(raw.pid) && Number.isInteger(raw.port)) && !Number.isInteger(raw.devPid)) return null;
+    if (raw.url && !/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/#token=[0-9a-f]+$/i.test(raw.url)) return null;
     return raw;
   } catch { return null; }
 };
-const isOpenViewPort = async (port) => {
-  if (!(await portOpen(port, '127.0.0.1'))) return false;
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/config`, { signal: AbortSignal.timeout(800) });
-    return res.status === 401 || res.status === 200;
-  } catch {
-    return false;
-  }
-};
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(path.join(project, file), 'utf8')); } catch { return null; } };
 
 const portOpen = (port, host) => new Promise((resolve) => {
   const s = net.connect({ port, host });
@@ -88,36 +118,168 @@ const portFree = (port) => new Promise((resolve) => {
   srv.once('error', () => resolve(false));
   srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)));
 });
-
-// Ports this project's dev server is likely on, most specific first.
-function candidatePorts() {
-  const ports = [];
-  try {
-    const launch = JSON.parse(fs.readFileSync(path.join(project, '.claude', 'launch.json'), 'utf8'));
-    for (const c of launch.configurations || []) if (Number.isInteger(c.port)) ports.push(c.port);
-  } catch { /* no launch.json */ }
-  let pkg = {};
-  try { pkg = JSON.parse(fs.readFileSync(path.join(project, 'package.json'), 'utf8')); } catch { /* not a node project */ }
-  for (const script of [pkg.scripts?.dev, pkg.scripts?.start].filter(Boolean)) {
-    const m = String(script).match(/(?:-p|--port)[ =](\d{2,5})/);
-    if (m) ports.push(Number(m[1]));
-  }
-  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-  if (deps.vite || deps['@sveltejs/kit']) ports.push(5173);
-  if (deps.astro) ports.push(4321);
-  if (deps['@angular/core']) ports.push(4200);
-  if (deps.next || deps['react-scripts'] || deps.nuxt || deps['@remix-run/dev']) ports.push(3000);
-  ports.push(3000, 5173, 3001, 8080, 8000, 4200);
-  return [...new Set(ports)];
+// The dev server's URL if something answers on this port (Vite may bind ::1 only).
+async function answering(port) {
+  if (!port) return null;
+  if (await portOpen(port, '127.0.0.1')) return `http://127.0.0.1:${port}`;
+  if (await portOpen(port, '::1')) return `http://localhost:${port}`;
+  return null;
 }
+const isOpenViewPort = async (port) => {
+  if (!(await portOpen(port, '127.0.0.1'))) return false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/config`, { signal: AbortSignal.timeout(800) });
+    return res.status === 401 || res.status === 200;
+  } catch {
+    return false;
+  }
+};
 
 async function detectTarget() {
   if (opt('--target')) return opt('--target');
-  for (const port of candidatePorts()) {
-    if (await portOpen(port, '127.0.0.1')) return `http://127.0.0.1:${port}`;
-    if (await portOpen(port, '::1')) return `http://localhost:${port}`;
+  for (const port of candidatePorts(project)) {
+    const url = await answering(port);
+    if (url) return url;
   }
   return null;
+}
+
+// How to start the dev server: the launch.json configuration, else the dev (or start) script.
+function devPlan() {
+  const pkg = readJson('package.json') || {};
+  const cfg = (readJson('.claude/launch.json')?.configurations || []).find((c) => c && c.runtimeExecutable);
+  if (cfg) {
+    const exe = String(cfg.runtimeExecutable);
+    const a = (cfg.runtimeArgs || []).map(String);
+    const name = /^(?:npm|pnpm|yarn|bun)(?:\.cmd)?$/i.test(path.basename(exe)) ? (a[0] === 'run' ? a[1] : a[0]) : null;
+    if (name && pkg.scripts?.[name]) return { script: pkg.scripts[name] };
+    return { cmd: [exe, ...a].map((s) => (/\s/.test(s) ? `"${s}"` : s)).join(' ') };
+  }
+  const script = pkg.scripts?.dev || pkg.scripts?.start;
+  return script ? { script } : null;
+}
+
+// The command with its port moved to `port`; `movable` is false when only the PORT variable can move it.
+export function commandForPort(plan, port) {
+  if (plan.cmd) return { command: plan.cmd, movable: false };
+  const s = String(plan.script).trim();
+  if (/[&|;]/.test(s)) return { command: s, movable: false };
+  const flag = /((?:^|\s)(?:-p|--port)[ =])\d{2,5}\b/;
+  if (flag.test(s)) return { command: s.replace(flag, `$1${port}`), movable: true };
+  const stripped = s
+    .replace(/^(?:cross-env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S+)+\s+)/, '')
+    .replace(/^(?:npx|pnpx|bunx|pnpm\s+exec|yarn\s+run|bun\s+--bun)\s+/, '');
+  if (/^(?:next\s+dev|storybook\s+dev)\b/.test(stripped)) return { command: `${s} -p ${port}`, movable: true };
+  if (/^(?:vite(?:\s+dev)?|react-router\s+dev|remix\s+vite:dev|astro\s+dev|nuxt\s+dev|nuxi\s+dev|ng\s+serve|wrangler(?:\s+pages)?\s+dev|svelte-kit\s+dev)\b/.test(stripped)) {
+    return { command: `${s} --port ${port}`, movable: true };
+  }
+  if (/^pnpm\s+(?:--filter|-F)\s+\S+\s+(?:run\s+)?dev\b/.test(s)) {
+    return { command: `${s} --port ${port}`, movable: true };
+  }
+  if (/^npm\s+(?:-w|--workspace)\s+\S+\s+run\s+dev\b/.test(s)) {
+    return { command: `${s} -- --port ${port}`, movable: true };
+  }
+  if (/^yarn\s+workspace\s+\S+\s+dev\b/.test(s)) {
+    return { command: `${s} --port ${port}`, movable: true };
+  }
+  return { command: s, movable: false };
+}
+
+// NextAuth builds OAuth redirect URLs from AUTH_URL / NEXTAUTH_URL; point them at the proxy so the login lands where the preview reads cookies.
+function authUrlOverride(proxyOrigin) {
+  let found = false;
+  for (const f of ['.env', '.env.local', '.env.development', '.env.development.local']) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(project, f), 'utf8'); } catch { continue; }
+    for (const m of text.matchAll(/^\s*(?:export\s+)?(AUTH_URL|NEXTAUTH_URL)\s*=\s*["']?([^"'\s#]*)/gm)) {
+      if (!m[2]) continue;
+      found = true;
+      try { if (new URL(m[2]).origin === proxyOrigin) return null; } catch {}
+    }
+  }
+  return found ? proxyOrigin : null;
+}
+
+function startDev(command, devPort, extraEnv) {
+  const env = { ...process.env };
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  env[pathKey] = `${path.join(project, 'node_modules', '.bin')}${path.delimiter}${env[pathKey] || ''}`;
+  Object.assign(env, { PORT: String(devPort), BROWSER: 'none' }, extraEnv);
+  const out = openLog(devLogFile);
+  // The script runs as written (with its port moved), through the shell npm would use.
+  const child = spawn(command, { cwd: project, shell: true, detached: true, stdio: ['ignore', out, out], windowsHide: true, env });
+  child.unref();
+  return child;
+}
+
+async function waitForDev(child, ports, ms) {
+  let exited = null;
+  child.once('exit', (code) => { exited = code ?? 'signal'; });
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    for (const p of ports) {
+      const url = await answering(p);
+      if (url) return url;
+    }
+    if (exited !== null) {
+      throw new Error(`The dev server exited (code ${exited}) before opening a port. Last lines of ${devLogFile}:\n${tail(devLogFile)}`);
+    }
+    await sleep(500);
+  }
+  throw new Error(`The dev server did not open port ${ports.join(' or ')} within ${ms / 1000}s. Last lines of ${devLogFile}:\n${tail(devLogFile)}`);
+}
+
+// Ends a process and everything it spawned (npm, the framework, its workers).
+function killTree(pid) {
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } else {
+    try { process.kill(-pid); } catch { try { process.kill(pid); } catch {} }
+  }
+}
+
+// The port check keeps a recycled pid from being killed.
+async function stopDev(state) {
+  if (!state?.devPid || !alive(state.devPid) || !(await answering(state.devPort))) return false;
+  killTree(state.devPid);
+  return true;
+}
+
+async function stopAll(prev) {
+  const running = Boolean(prev && alive(prev.pid) && (await isOpenViewPort(prev.port)));
+  if (running) process.kill(prev.pid);
+  const devStopped = await stopDev(prev);
+  if (isSafeStatePath(stateFile)) fs.rmSync(stateFile, { force: true });
+  // Windows keeps the logs locked for a moment after the kill.
+  for (const p of [logFile, devLogFile]) {
+    for (let i = 0; i < 20; i++) {
+      try { if (isSafeStatePath(p)) fs.rmSync(p, { force: true }); break; } catch { await sleep(100); }
+    }
+  }
+  return { stopped: running, devStopped };
+}
+
+// The dev server alone, on the project's own port as the project runs it; a Studio started later attaches to it.
+async function startDevAlone() {
+  const existing = await detectTarget();
+  if (existing) return { devOnly: true, reused: true, target: existing };
+  const plan = devPlan();
+  if (!plan) throw new Error('No dev script found (package.json dev/start or .claude/launch.json).');
+  ensurePrivateStateDir();
+  const devPort = candidatePorts(project)[0];
+  const { command } = commandForPort(plan, devPort);
+  const child = startDev(command, devPort, {});
+  let target;
+  try {
+    target = await waitForDev(child, [devPort], 90000);
+  } catch (e) {
+    if (alive(child.pid)) killTree(child.pid);
+    throw e;
+  }
+  const state = { project, target, devPid: child.pid, devPort, devCommand: command, devLog: devLogFile, devAlone: true };
+  if (!isSafeStatePath(stateFile)) throw new Error('Refusing symlinked state file path.');
+  fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 });
+  return { ...state, devOnly: true, reused: false };
 }
 
 function ensureDependencies() {
@@ -127,66 +289,129 @@ function ensureDependencies() {
   if (r.status !== 0) throw new Error('Installing Open View dependencies failed (npm ci --omit=dev).');
 }
 
-async function waitForUrl(logFile, ms, expectProxy) {
+async function waitForUrl(file, ms, expectProxy) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    const text = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
     const url = text.match(/http:\/\/127\.0\.0\.1:(\d+)\/#token=([0-9a-f]+)/);
     if (url && (!expectProxy || /Proxy bridged|Failed to start target proxy/.test(text))) {
       const proxy = text.match(/Proxy bridged: (\S+) -> (\S+)/);
-      return { url: url[0], port: Number(url[1]), token: url[2], proxyUrl: proxy?.[1] || null };
+      return { url: asLocalhost(url[0]), port: Number(url[1]), token: url[2], proxyUrl: asLocalhost(proxy?.[1] || null) };
     }
     if (/Error|EADDRINUSE/.test(text) && !url) throw new Error(text.trim().split('\n').pop());
-    await new Promise((r) => setTimeout(r, 200));
+    await sleep(200);
   }
-  throw new Error(`Open View did not start within ${ms / 1000}s; see ${logFile}`);
+  throw new Error(`Open View did not start within ${ms / 1000}s; see ${file}`);
 }
 
 async function main() {
-  const prev = readState();
-  if (args.includes('--stop')) {
-    const running = prev && alive(prev.pid) && (await isOpenViewPort(prev.port));
-    if (running) process.kill(prev.pid);
-    if (isSafeStatePath(stateFile)) fs.rmSync(stateFile, { force: true });
-    // Windows keeps the log locked for a moment after the kill.
-    const logPath = stateFile.replace(/\.json$/, '.log');
-    for (let i = 0; i < 20; i++) {
-      try { if (isSafeStatePath(logPath)) fs.rmSync(logPath, { force: true }); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
-    }
-    return say({ stopped: Boolean(running) });
+  if (args.includes('--mcp')) {
+    startMcpStdioServer({ projectRoot: project });
+    return;
   }
+  if (args.includes('--inspect')) {
+    const rawTopic = opt('--inspect');
+    const topic = rawTopic && !rawTopic.startsWith('--') ? rawTopic : 'status';
+    const out = await runInspectCli({ projectRoot: project, topic, asJson: args.includes('--json') });
+    console.log(out);
+    return;
+  }
+  let prev = readState();
+  if (args.includes('--stop')) return say(await stopAll(prev));
+
   const running = Boolean(prev && alive(prev.pid) && (await isOpenViewPort(prev.port)));
   if (args.includes('--status')) {
     // Read-only check for the Claude Code band: never starts anything.
     const webProject = fs.existsSync(path.join(project, 'package.json'));
-    return console.log(JSON.stringify(running ? { ...prev, running, webProject } : { running, webProject, project }));
+    const target = running
+      ? (prev.target && (await answering(portOf(prev.target))) ? prev.target : null)
+      : await detectTarget();
+    const devPid = prev?.devPid && alive(prev.devPid) ? prev.devPid : undefined;
+    const canStartDev = !target && Boolean(devPlan());
+    return console.log(JSON.stringify({ ...(running ? prev : { project }), running, webProject, target, devPid, canStartDev }));
   }
-  if (running) return say({ ...prev, reused: true });
+  if (args.includes('--dev-only') && !running) return say(await startDevAlone());
+  let keep = null;
+  if (running) {
+    // A Studio whose dev server is gone (or never was) is restarted below, so the next run attaches instead of staying static.
+    const targetAlive = Boolean(prev.target && (await answering(portOf(prev.target))));
+    const canAttach = Boolean(opt('--target')) || Boolean(await detectTarget()) || (!args.includes('--no-dev') && devPlan());
+    if (targetAlive || !canAttach) return say({ ...prev, reused: true });
+    await stopAll(prev);
+    // The restarted Studio keeps its port and token, so Studio tabs already open keep working.
+    keep = prev;
+    prev = null;
+  }
 
   ensureDependencies();
-  const target = await detectTarget();
-  let port = Number(opt('--port')) || 4317;
-  while (!(await portFree(port)) && port < 4417) port += 1;
-
   ensurePrivateStateDir();
-  const logFile = stateFile.replace(/\.json$/, '.log');
-  if (!isSafeStatePath(logFile)) throw new Error('Refusing symlinked log file path.');
-  const out = fs.openSync(logFile, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC, 0o600);
+  let port = Number(opt('--port')) || keep?.port || 4317;
+  for (let i = 0; keep && i < 30 && !(await portFree(port)); i++) await sleep(100);
+  while (!(await portFree(port)) && port < 4417) port += 1;
+  const token = /^[0-9a-f]{64}$/.test(keep?.token || '') ? keep.token : crypto.randomBytes(32).toString('hex');
+  const ingestUrl = `http://127.0.0.1:${port}/api/ingest`;
+
+  let target = await detectTarget();
+  let proxyPort = opt('--proxy-port') ?? '0';
+  let dev = null;
+  let oauthHint = null;
+  const canonical = candidatePorts(project)[0];
+  const plan = !target && !args.includes('--no-dev') ? devPlan() : null;
+
+  if (plan) {
+    const wanted = Number(opt('--proxy-port')) || canonical;
+    let devPort = canonical + 1;
+    while ((devPort === wanted || !(await portFree(devPort))) && devPort < canonical + 100) devPort += 1;
+    const { command } = commandForPort(plan, devPort);
+    const proxyFree = await portFree(wanted);
+    const authUrl = proxyFree ? authUrlOverride(`http://localhost:${wanted}`) : null;
+    const nodeOptions = `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ''}--import ${preloadUrl}`;
+    const child = startDev(command, devPort, {
+      NODE_OPTIONS: nodeOptions,
+      OPEN_VIEW_INGEST_URL: ingestUrl,
+      OPEN_VIEW_TOKEN: token,
+      ...(authUrl ? { AUTH_URL: authUrl, NEXTAUTH_URL: authUrl } : {}),
+    });
+    dev = { devPid: child.pid, devPort, devCommand: command, devLog: devLogFile, authUrl };
+    try {
+      target = await waitForDev(child, [...new Set([devPort, canonical])], 90000);
+    } catch (e) {
+      if (alive(child.pid)) killTree(child.pid);
+      throw e;
+    }
+    dev.devPort = portOf(target);
+    // Only when the app left its own port can the proxy take it.
+    if (dev.devPort !== wanted && (await portFree(wanted))) proxyPort = String(wanted);
+  } else if (target && portOf(target) === canonical && !opt('--proxy-port')) {
+    oauthHint = `OAuth login (Google etc.) needs the app's own port :${canonical}, which your dev server holds. To log in through Open View, stop that dev server and run Open View again: it starts the app on another port and serves it on :${canonical}.`;
+  }
+
+  const out = openLog(logFile);
   const serverArgs = [path.join(root, 'server.mjs'), '--project', project, '--port', String(port)];
-  const proxyPort = opt('--proxy-port') ?? '0';
   if (target) serverArgs.push('--target', target, '--proxy-port', String(proxyPort));
-  const child = spawn(process.execPath, serverArgs, { cwd: root, detached: true, stdio: ['ignore', out, out], windowsHide: true });
+  const child = spawn(process.execPath, serverArgs, {
+    cwd: root, detached: true, stdio: ['ignore', out, out], windowsHide: true,
+    env: { ...process.env, OPEN_VIEW_STUDIO_TOKEN: token },
+  });
   child.unref();
 
   const started = await waitForUrl(logFile, 20000, Boolean(target));
+  // A dev server Open View started alone stays Open View's to stop.
+  const owned = prev?.devPid && alive(prev.devPid)
+    ? { devPid: prev.devPid, devPort: prev.devPort, devCommand: prev.devCommand, devLog: prev.devLog, devAlone: true } : null;
   const state = {
-    pid: child.pid, project, target, ...started,
-    preload: pathToFileURL(path.join(root, 'lib', 'preload.mjs')).href,
-    ingestUrl: `http://127.0.0.1:${started.port}/api/ingest`,
+    pid: child.pid, project, target, ...started, ...(dev || owned || {}), oauthHint,
+    preload: preloadUrl,
+    ingestUrl,
   };
   if (!isSafeStatePath(stateFile)) throw new Error('Refusing symlinked state file path.');
   fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), { mode: 0o600 });
   say({ ...state, reused: false });
 }
 
-main().catch((e) => { say({ error: e.message }); process.exitCode = 1; });
+const isMain = (() => {
+  try { return fs.realpathSync(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase(); } catch { return false; }
+})();
+if (isMain) {
+  main().catch((e) => { say({ error: e.message }); process.exitCode = 1; });
+}

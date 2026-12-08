@@ -39,6 +39,8 @@ export async function POST() {
 }`,
     );
 
+    await fs.writeFile(path.join(projDir, 'package.json'), JSON.stringify({ scripts: { dev: 'next dev -p 3457' } }));
+
     // Mock loopback target dev server (returns gzipped HTML with X-Frame-Options: DENY & handles slow concurrent POST)
     targetServer = http.createServer((req, res) => {
       if (req.url === '/' && req.method === 'GET') {
@@ -90,6 +92,11 @@ export async function POST() {
     });
     assert.equal(sessRes.status, 200);
     const cookie = sessRes.headers.get('set-cookie').split(';')[0];
+
+    // Before any connection the Studio offers the dev server the project's own scripts name.
+    const cfg = await (await fetch(`${base}/api/config`, { headers: { Cookie: cookie } })).json();
+    assert.equal(cfg.targetUrl, null);
+    assert.equal(cfg.projectDevUrl, 'http://127.0.0.1:3457');
 
     // 3) Cross-site / untrusted host / /.env protection (use node:http so Host header isn't stripped by Fetch)
     const hostBlockedStatus = await new Promise((resolve, reject) => {

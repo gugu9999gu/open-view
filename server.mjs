@@ -9,9 +9,17 @@ import { TraceHub } from './lib/trace-hub.mjs';
 import { createTargetProxy, isLoopbackTarget } from './lib/proxy.mjs';
 import { resolveStackFrames } from './lib/sourcemap.mjs';
 import { scanDesignSources } from './lib/design-scanner.mjs';
+import { candidatePorts } from './lib/dev-ports.mjs';
+import { createProjectWatcher } from './lib/watcher.mjs';
+import { analyzeProvenance } from './lib/provenance.mjs';
+import { buildVerifiedIdeUri } from './lib/ide-opener.mjs';
+import { ChaosEngine } from './lib/chaos.mjs';
+import { saveTraceSession, listTraceSessions, deleteTraceSession, diffTraceSessions } from './lib/trace-store.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_JSON_BODY_BYTES = 64 * 1024;
+const STUDIO_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://127.0.0.1:* http://localhost:*; frame-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self'";
 
 export function authorizedHost(host, port) {
   return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
@@ -74,12 +82,24 @@ function parseCookies(header) {
   return out;
 }
 
+async function readSafePublicAsset(relPath) {
+  const full = path.join(here, 'public', relPath);
+  const lst = await fs.lstat(full);
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    const err = new Error('Not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  return fs.readFile(full, 'utf8');
+}
+
 export function createServer({
   project,
   port = 4317,
   proxyPort = null,
   targetUrl = null,
   token = crypto.randomBytes(32).toString('hex'),
+  watch = true,
 } = {}) {
   let scanPromise = null;
   let lastGraph = null;
@@ -87,12 +107,15 @@ export function createServer({
   let designCache = null;
   let designPromise = null;
   let designSeq = 0;
+  let remoteDbCache = null;
   let proxyInstance = null;
   let activeTargetUrl = targetUrl || null;
   let activeProxyInfo = null;
+  let idleUnusedTimer = null;
   const bridgeNonce = crypto.randomBytes(16).toString('hex');
   let lastIngestRejectWarnAt = 0;
   const traceHub = new TraceHub();
+  const chaosEngine = new ChaosEngine();
 
   const sameSecret = (a, b) => {
     if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -119,12 +142,12 @@ export function createServer({
 
   async function ensureDesignSources(force = false) {
     const snapshots = traceHub.getDesignSnapshots();
-    if (!force && designCache && designCache._snapKey === snapshots.map((s) => `${s.route}:${s.capturedAt}`).join('|')) {
+    const snapKey = snapshots.map((s) => `${s.route}:${s.capturedAt}`).join('|');
+    if (!force && designCache && designCache._snapKey === snapKey) {
       return designCache;
     }
     if (!designPromise || force) {
       const seq = ++designSeq;
-      const snapKey = snapshots.map((s) => `${s.route}:${s.capturedAt}`).join('|');
       designPromise = scanDesignSources(project, snapshots)
         .then((res) => {
           res._snapKey = snapKey;
@@ -137,6 +160,69 @@ export function createServer({
     }
     return designPromise;
   }
+
+  async function getRemoteDbSummary(force = false) {
+    if (!force && remoteDbCache) return remoteDbCache;
+    if (!project) return { detected: false, providers: [] };
+    try {
+      const meta = await inspectEnvMetadata(project, { envRefs: [], resources: [] });
+      const remoteConns = (meta.dbConnections || []).filter((c) => c.status === 'configured-remote');
+      remoteDbCache = {
+        detected: remoteConns.length > 0,
+        providers: [...new Set(remoteConns.map((c) => c.provider).filter(Boolean))],
+      };
+      traceHub.setRemoteDb(remoteDbCache.detected);
+    } catch {
+      remoteDbCache = { detected: false, providers: [] };
+    }
+    return remoteDbCache;
+  }
+
+  function scheduleIdleUnusedSync() {
+    if (idleUnusedTimer) clearTimeout(idleUnusedTimer);
+    idleUnusedTimer = setTimeout(async () => {
+      idleUnusedTimer = null;
+      try {
+        await ensureGraph(true);
+        traceHub.broadcast({ kind: 'graph-updated', files: [], fullScan: true });
+      } catch {}
+    }, 2500);
+    if (typeof idleUnusedTimer.unref === 'function') idleUnusedTimer.unref();
+  }
+
+  const watcher =
+    watch && project
+      ? createProjectWatcher(project, {
+          onFilesChanged: async (files) => {
+            designCache = null;
+            designPromise = null;
+            ++designSeq;
+            if (!lastGraph || files.length > 15) {
+              await ensureGraph(true);
+              traceHub.broadcast({ kind: 'graph-updated', files, fullScan: true });
+              return;
+            }
+            const seq = ++graphSeq;
+            let cur = lastGraph;
+            for (const f of files) {
+              cur = await scanSingleFileUpdate(cur, project, f);
+            }
+            if (seq === graphSeq) lastGraph = cur;
+            traceHub.broadcast({ kind: 'graph-updated', files, fullScan: false });
+            scheduleIdleUnusedSync();
+          },
+          onStyleChanged: (files) => {
+            designCache = null;
+            designPromise = null;
+            ++designSeq;
+            traceHub.broadcast({ kind: 'design-updated', files });
+          },
+          onEnvChanged: () => {
+            remoteDbCache = null;
+            traceHub.broadcast({ kind: 'env-updated' });
+          },
+        })
+      : null;
 
   function currentPort() {
     const addr = server.address();
@@ -176,34 +262,48 @@ export function createServer({
       bridgeNonce,
       traceHub,
       getGraph: () => lastGraph,
+      chaosEngine,
+      projectRoot: project,
     });
-    activeProxyInfo = await proxyInstance.listen(desiredProxyPort);
+    try {
+      activeProxyInfo = await proxyInstance.listen(desiredProxyPort);
+    } catch (err) {
+      if (err?.code !== 'EADDRINUSE' || !desiredProxyPort) throw err;
+      console.error(`Proxy port ${desiredProxyPort} is in use; using a free port instead.`);
+      activeProxyInfo = await proxyInstance.listen(0);
+    }
     activeTargetUrl = activeProxyInfo.targetUrl;
     return activeProxyInfo;
   }
 
-  function currentConfigPayload() {
+  async function currentConfigPayload() {
+    const remoteDb = await getRemoteDbSummary();
     return {
       project,
       projectName: project ? path.basename(project) : 'unknown',
       mode: proxyInstance ? 'proxy' : 'static',
       targetUrl: activeTargetUrl,
+      projectDevUrl: project ? `http://127.0.0.1:${candidatePorts(project)[0]}` : null,
       proxyUrl: activeProxyInfo?.proxyUrl || null,
       proxyPort: activeProxyInfo?.proxyPort || null,
       proxyRunning: Boolean(proxyInstance),
       runtime: proxyInstance ? 'proxy-bridged' : 'static-only',
       bridgeNonce,
+      remoteDb,
+      watchActive: Boolean(watcher?.active),
+      chaosRules: chaosEngine.listRules(),
     };
   }
 
   const server = http.createServer(async (req, res) => {
-    const send = (status, body, type = 'application/json; charset=utf-8') => {
+    const send = (status, body, type = 'application/json; charset=utf-8', extraHeaders = null) => {
       res.writeHead(status, {
         'Content-Type': type,
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
         'X-Frame-Options': 'DENY',
+        ...(extraHeaders || {}),
       });
       res.end(typeof body === 'string' ? body : JSON.stringify(body));
     };
@@ -234,10 +334,8 @@ export function createServer({
         const hasSessionCookie = sameSecret(cookies.ov_session, token);
         const hasBearer = sameSecret(req.headers.authorization, `Bearer ${token}`);
 
-        // /api/ingest accepts either authenticated browser cookie or Bearer token from server SDK.
         if (url.pathname === '/api/ingest' && req.method === 'POST') {
           if (!hasSessionCookie && !hasBearer) {
-            // An app started with an older token (e.g. before an Open View restart) would otherwise lose DB spans silently.
             if (Date.now() - lastIngestRejectWarnAt > 10_000) {
               lastIngestRejectWarnAt = Date.now();
               traceHub.recordEvent({
@@ -254,13 +352,47 @@ export function createServer({
           return send(200, { ok: true, ...result });
         }
 
-        if (!hasSessionCookie) {
+        if (req.method === 'GET' && !hasSessionCookie && !hasBearer) {
+          return send(401, { error: 'Open the capability URL printed by the server.' });
+        }
+        if (req.method !== 'GET' && !hasSessionCookie) {
           return send(401, { error: 'Open the capability URL printed by the server.' });
         }
 
         if (req.method === 'GET') {
+          if (url.pathname === '/api/focus') {
+            return send(200, traceHub.getPinnedFocus() || { pinned: null, execPath: [], route: null });
+          }
+          if (url.pathname === '/api/provenance') {
+            const g = await ensureGraph(false);
+            return send(200, analyzeProvenance(g, traceHub.getSnapshot()));
+          }
+          if (url.pathname === '/api/waterfall') {
+            const tid = url.searchParams.get('traceId') || '';
+            const wf = traceHub.buildWaterfall(tid);
+            if (!wf) return send(404, { error: 'Trace not found' });
+            return send(200, wf);
+          }
+          if (url.pathname === '/api/chaos') {
+            return send(200, { rules: chaosEngine.listRules() });
+          }
+          if (url.pathname === '/api/sessions') {
+            return send(200, { sessions: await listTraceSessions(project) });
+          }
+          if (url.pathname === '/api/sessions/diff') {
+            const baseId = url.searchParams.get('base') || '';
+            const targetId = url.searchParams.get('target') || 'live';
+            if (!baseId) return send(400, { error: 'base query parameter is required.' });
+            const diff = await diffTraceSessions(project, {
+              baseId,
+              targetId,
+              liveSnapshot: targetId === 'live' ? traceHub.getSnapshot() : null,
+            });
+            return send(200, diff);
+          }
           if (url.pathname === '/api/graph') {
             const refresh = url.searchParams.get('refresh') === '1';
+            if (refresh) remoteDbCache = null;
             return send(200, await ensureGraph(refresh));
           }
           if (url.pathname === '/api/design-sources') {
@@ -268,7 +400,7 @@ export function createServer({
             return send(200, await ensureDesignSources(refresh));
           }
           if (url.pathname === '/api/config') {
-            return send(200, currentConfigPayload());
+            return send(200, await currentConfigPayload());
           }
           if (url.pathname === '/api/source') {
             const fileParam = url.searchParams.get('file') || '';
@@ -282,6 +414,11 @@ export function createServer({
               envRefs: g.envRefs || [],
               resources,
             });
+            const remoteConns = (envMeta.dbConnections || []).filter((c) => c.status === 'configured-remote');
+            remoteDbCache = {
+              detected: remoteConns.length > 0,
+              providers: [...new Set(remoteConns.map((c) => c.provider).filter(Boolean))],
+            };
             const variables = envMeta.variables.map((v) => ({
               ...v,
               observed: traceHub.observedEnvKeys.has(v.key),
@@ -298,34 +435,86 @@ export function createServer({
           return send(404, { error: 'Not found' });
         }
 
+        if (req.method === 'DELETE') {
+          if (url.pathname === '/api/chaos') {
+            const id = url.searchParams.get('id');
+            if (id) chaosEngine.removeRule(id);
+            else chaosEngine.clearAll();
+            const rules = chaosEngine.listRules();
+            traceHub.broadcast({ kind: 'chaos-updated', rules });
+            return send(200, { ok: true, rules });
+          }
+          if (url.pathname === '/api/sessions') {
+            const id = url.searchParams.get('id') || '';
+            if (!id) return send(400, { error: 'id query parameter is required.' });
+            const deleted = await deleteTraceSession(project, id);
+            return send(200, { ok: deleted, sessions: await listTraceSessions(project) });
+          }
+          return send(404, { error: 'Not found' });
+        }
+
         if (req.method === 'POST') {
+          if (url.pathname === '/api/chaos') {
+            const body = await readJsonBody(req);
+            const rule = chaosEngine.addRule(body);
+            const rules = chaosEngine.listRules();
+            traceHub.broadcast({ kind: 'chaos-updated', rules });
+            return send(200, { ok: true, rule, rules });
+          }
+          if (url.pathname === '/api/sessions') {
+            const body = await readJsonBody(req);
+            const saved = await saveTraceSession(project, traceHub.getSnapshot(), { label: body?.label || '' });
+            return send(200, { ok: true, session: saved, sessions: await listTraceSessions(project) });
+          }
+          if (url.pathname === '/api/focus') {
+            const body = await readJsonBody(req);
+            const focus = traceHub.setPinnedFocus(body);
+            return send(200, { ok: true, focus });
+          }
+          if (url.pathname === '/api/ide-open') {
+            const body = await readJsonBody(req);
+            const result = await buildVerifiedIdeUri(project, {
+              file: body?.file,
+              line: body?.line,
+              column: body?.column,
+              editor: body?.editor || 'auto',
+            });
+            return send(200, result);
+          }
           if (url.pathname === '/api/events') {
             const body = await readJsonBody(req);
             const evt = traceHub.recordEvent(body);
             return send(200, { ok: true, event: evt });
           }
           if (url.pathname === '/api/design-snapshots') {
-            const body = await readJsonBody(req, 256 * 1024);
+            const body = await readJsonBody(req, 768 * 1024);
             const resSnap = traceHub.recordDesignSnapshot(body);
             designCache = null;
+            designPromise = null;
+            ++designSeq;
             return send(200, { ok: true, snapshot: resSnap });
           }
           if (url.pathname === '/api/target') {
             const body = await readJsonBody(req);
             const nextTarget = body?.targetUrl ? String(body.targetUrl).trim() : null;
             await configureTarget(nextTarget, req.headers.host);
-            return send(200, { ok: true, config: currentConfigPayload() });
+            return send(200, { ok: true, config: await currentConfigPayload() });
           }
           if (url.pathname === '/api/traces/reset') {
             traceHub.clear();
             designCache = null;
+            designPromise = null;
+            ++designSeq;
             proxyInstance?.clearReplayCache?.();
             return send(200, { ok: true });
           }
           if (url.pathname === '/api/sourcemap/resolve') {
             const body = await readJsonBody(req);
+            const allowedOrigins = [activeProxyInfo?.proxyUrl, activeTargetUrl].filter(Boolean);
             const frames = await resolveStackFrames(body?.stack || '', {
               proxyOrigin: activeProxyInfo?.proxyUrl || null,
+              allowedOrigins,
+              projectRoot: project || '',
             });
             return send(200, { frames });
           }
@@ -335,6 +524,9 @@ export function createServer({
             const seq = ++graphSeq;
             const updated = await scanSingleFileUpdate(lastGraph, project, targetFile);
             if (seq === graphSeq) lastGraph = updated;
+            designCache = null;
+            designPromise = null;
+            ++designSeq;
             return send(200, { ok: true, file: targetFile, graph: lastGraph });
           }
           if (url.pathname === '/api/replay') {
@@ -356,6 +548,16 @@ export function createServer({
             const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(entry.method);
             if (isMutating && body?.confirmed !== true) {
               return send(400, { error: 'Mutating request replay requires explicit confirmation (confirmed: true).' });
+            }
+            if (isMutating && count >= 2) {
+              const remoteDb = await getRemoteDbSummary();
+              if (remoteDb.detected && body?.allowRemoteRace !== true) {
+                return send(409, {
+                  code: 'REMOTE_DB_RACE_GUARD',
+                  providers: remoteDb.providers,
+                  error: '원격 DB에 연결된 상태에서 동시 쓰기 Replay(2× 이상)를 실행하려면 allowRemoteRace 확인이 필요합니다.',
+                });
+              }
             }
             const withAuth = body?.withAuth !== false;
             const fwdHeaders = {};
@@ -406,7 +608,15 @@ export function createServer({
         return send(405, { error: 'Method not allowed' });
       }
       if (url.pathname === '/' || url.pathname === '/index.html') {
-        return send(200, await fs.readFile(path.join(here, 'public/index.html'), 'utf8'), 'text/html; charset=utf-8');
+        return send(200, await readSafePublicAsset('index.html'), 'text/html; charset=utf-8', {
+          'Content-Security-Policy': STUDIO_CSP,
+        });
+      }
+      if (url.pathname === '/styles.css') {
+        return send(200, await readSafePublicAsset('styles.css'), 'text/css; charset=utf-8');
+      }
+      if (/^\/js\/[a-z0-9-]+\.mjs$/.test(url.pathname)) {
+        return send(200, await readSafePublicAsset(url.pathname.slice(1)), 'application/javascript; charset=utf-8');
       }
       if (url.pathname === '/favicon.ico') {
         return send(204, '');
@@ -422,6 +632,13 @@ export function createServer({
   });
 
   async function close() {
+    if (idleUnusedTimer) {
+      clearTimeout(idleUnusedTimer);
+      idleUnusedTimer = null;
+    }
+    if (watcher) {
+      watcher.close();
+    }
     traceHub.close();
     if (proxyInstance) {
       await proxyInstance.close();
@@ -436,6 +653,7 @@ export function createServer({
     token,
     bridgeNonce,
     traceHub,
+    chaosEngine,
     configureTarget,
     getProxyInfo: () => activeProxyInfo,
     close,
@@ -450,7 +668,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   };
   if (args.includes('--help')) {
     console.log(
-      'node server.mjs --project <trusted-local-folder> --port 4317 [--target http://127.0.0.1:3100] [--proxy-port 4318]\n' +
+      'node server.mjs --project <trusted-local-folder> --port 4317 [--target http://127.0.0.1:<dev-port>] [--proxy-port 4318]\n' +
         'Local-first AST + live loopback web proxy, hover inspector, Blueprint whiteboard, masked env & DB/race tracker.',
     );
     process.exit(0);
@@ -470,7 +688,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 
   const project = await fs.realpath(path.resolve(value('--project', path.join(here, 'examples/demo-project'))));
-  const inst = createServer({ project, port, proxyPort, targetUrl: targetArg });
+  const envToken = process.env.OPEN_VIEW_STUDIO_TOKEN;
+  const token = /^[0-9a-f]{64}$/.test(envToken || '') ? envToken : undefined;
+  const inst = createServer({ project, port, proxyPort, targetUrl: targetArg, token });
   inst.server.on('error', (e) => {
     console.error(e.message);
     process.exitCode = 1;

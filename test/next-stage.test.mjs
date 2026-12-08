@@ -113,7 +113,9 @@ test('preload wrapPostgresSqlInstance preserves PendingQuery .values(), transact
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       try {
-        received.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (parsed && Array.isArray(parsed.spans)) received.push(...parsed.spans);
+        else received.push(parsed);
       } catch {
         // ignore
       }
